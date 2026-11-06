@@ -36,6 +36,8 @@ func Read(fileFai string) (Index, error) {
 	index := make(map[string]Record)
 
 	scanner := bufio.NewScanner(fh)
+	// Accept the same header lengths as index creation without a fixed token limit.
+	scanner.Buffer(nil, int(^uint(0)>>1))
 	items := make([]string, 5)
 	var line, name string
 	var length int
@@ -79,10 +81,9 @@ func Read(fileFai string) (Index, error) {
 				BytesPerLine: bytesPerLine,
 			}
 		}
-
-		if err := scanner.Err(); err != nil {
-			return nil, err
-		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read faidx: %w", err)
 	}
 
 	return index, nil

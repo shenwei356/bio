@@ -1,5 +1,10 @@
 # Changelog
 
+### v0.16.1 - 2026-11-xx
+
+- fai: preserve long index rows and report index read errors.
+- util: return zero for L50 and LX when all sequence lengths are zero.
+
 ### v0.16.0 - 2026-10-18
 
 - fastx, fai: skip leading `;` comment lines before the first FASTA record. [#12](https://github.com/shenwei356/bio/pull/12)

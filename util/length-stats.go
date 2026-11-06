@@ -284,7 +284,9 @@ func (stats *LengthStats) N50() uint64 {
 	if !stats.sorted {
 		stats.sort()
 	}
-	if len(stats.counts) == 0 {
+	if stats.sum == 0 {
+		// No sequences are needed to cover a zero total length.
+		stats.l50 = 0
 		return 0
 	}
 
@@ -331,7 +333,9 @@ func (stats *LengthStats) NX(n float64) uint64 {
 	if !stats.sorted {
 		stats.sort()
 	}
-	if len(stats.counts) == 0 {
+	if stats.sum == 0 {
+		// No sequences are needed to cover a zero total length.
+		stats.lX = 0
 		return 0
 	}
 

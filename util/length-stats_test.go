@@ -205,3 +205,35 @@ func TestNXLX(t *testing.T) {
 		t.Errorf("L90 should be 8, got %d", l90)
 	}
 }
+
+// TestLengthStatsZeroLengths keeps coverage counts finite for empty records.
+func TestLengthStatsZeroLengths(t *testing.T) {
+	for _, lengths := range [][]uint64{nil, {0}, {0, 0, 0}} {
+		stats := NewLengthStats()
+		for _, length := range lengths {
+			stats.Add(length)
+		}
+		if got := stats.N50(); got != 0 {
+			t.Fatalf("N50 = %d", got)
+		}
+		if got := stats.L50(); got != 0 {
+			t.Fatalf("L50 = %d", got)
+		}
+		for _, percentile := range []float64{0, 50, 100} {
+			if got := stats.NX(percentile); got != 0 {
+				t.Fatalf("N%g = %d", percentile, got)
+			}
+			if got := stats.LX(percentile); got != 0 {
+				t.Fatalf("L%g = %d", percentile, got)
+			}
+		}
+		// Empty records still count, and adding bases invalidates zero-length results.
+		if stats.Count() != uint64(len(lengths)) {
+			t.Fatal("empty records were discarded")
+		}
+		stats.Add(4)
+		if stats.N50() != 4 || stats.L50() != 1 || stats.NX(100) != 4 || stats.LX(100) != 1 {
+			t.Fatal("empty records changed nonempty coverage counts")
+		}
+	}
+}

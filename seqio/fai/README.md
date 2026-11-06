@@ -11,6 +11,8 @@ index. Leading LF-only blank lines and an initial UTF-8 BOM are ignored, as in
 `fastx`. Spaces, tabs, and CRLF blank lines before the first header are rejected.
 A `>` header represents a record even when both its ID and sequence are empty.
 FASTA records may use CRLF line endings or omit the final newline.
+Index rows may exceed 64 KiB. Reading an index reports I/O errors instead of
+returning a partial index.
 
 Lines starting with `;` before the first FASTA header are skipped, including
 FHR metadata lines starting with `;~`. Comment lines may end in LF or CRLF;
