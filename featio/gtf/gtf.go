@@ -4,12 +4,13 @@ package gtf
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"strconv"
 	"strings"
 
-	"github.com/shenwei356/breader"
+	"github.com/shenwei356/xopen"
 )
 
 // Version is the GTF version
@@ -37,7 +38,7 @@ type Attribute struct {
 	Tag, Value string
 }
 
-// Threads for bread.NewBufferedReader()
+// Threads is retained for compatibility. Feature parsing is sequential.
 var Threads = runtime.NumCPU()
 
 // ReadFeatures returns gtf features of a file
@@ -194,18 +195,32 @@ func ReadFilteredFeatures(file string, chrs []string, feats []string, attrs []st
 		}
 		return feature, true, nil
 	}
-	reader, err := breader.NewBufferedReader(file, Threads, 100, fn)
+	reader, err := xopen.Ropen(file)
+	if err == xopen.ErrNoContent {
+		return []Feature{}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
+	defer reader.Close()
 	features := []Feature{}
-	for chunk := range reader.Ch {
-		if chunk.Err != nil {
-			return nil, chunk.Err
+	for {
+		// Do not interpret decompression or I/O failures as the end of the file.
+		line, readErr := reader.ReadString('\n')
+		if readErr != nil && readErr != io.EOF {
+			return nil, readErr
 		}
-		for _, data := range chunk.Data {
-			features = append(features, data.(Feature))
+		if len(line) > 0 {
+			data, ok, err := fn(line)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				features = append(features, data.(Feature))
+			}
+		}
+		if readErr == io.EOF {
+			return features, nil
 		}
 	}
-	return features, nil
 }

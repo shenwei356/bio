@@ -1,10 +1,13 @@
 package gtf
 
 import (
+	"bytes"
+	"compress/gzip"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -95,5 +98,27 @@ func TestGTF3(t *testing.T) {
 	}
 	for _, feature := range features {
 		fmt.Println(feature)
+	}
+}
+
+// TestGTFDamagedCompressedInput rejects damaged files instead of partial features.
+func TestGTFDamagedCompressedInput(t *testing.T) {
+	var buf bytes.Buffer
+	w := gzip.NewWriter(&buf)
+	_, err := w.Write([]byte(strings.Repeat("r\ttest\tCDS\t1\t2\t.\t+\t.\tgene_id \"r\";\n", 10000)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := buf.Bytes()
+	data[len(data)-8] ^= 0xff
+	path := filepath.Join(t.TempDir(), "bad.gtf.gz")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if features, err := ReadFeatures(path); err == nil || features != nil {
+		t.Fatal("damaged GTF accepted or partial features returned")
 	}
 }
