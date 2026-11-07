@@ -1,9 +1,8 @@
 # Changelog
 
-### v0.16.1 - 2026-11-xx
+### v0.16.1 - 2026-11-08
 
 - gtf: report compressed-input and read errors instead of returning incomplete features.
-
 - fai: preserve long index rows and report index read errors.
 - util: return zero for L50 and LX when all sequence lengths are zero.
 
