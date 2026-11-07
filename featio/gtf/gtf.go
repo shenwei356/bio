@@ -66,49 +66,49 @@ func ReadFilteredFeatures(file string, chrs []string, feats []string, attrs []st
 		attrsMap[strings.ToLower(f)] = struct{}{}
 	}
 
-	fn := func(line string) (interface{}, bool, error) {
+	fn := func(line string) (Feature, bool, error) {
 		if len(line) == 0 || line[0] == '#' {
-			return nil, false, nil
+			return Feature{}, false, nil
 		}
 		line = strings.TrimRight(line, "\r\n")
 		items := strings.Split(line, "\t")
 
 		if len(items) != 9 {
-			return nil, false, nil
+			return Feature{}, false, nil
 		}
 
 		if len(chrs) > 0 { // selected chrs
 			if _, ok := chrsMap[strings.ToLower(items[0])]; !ok {
-				return nil, false, nil
+				return Feature{}, false, nil
 			}
 		}
 
 		if len(feats) > 0 { // selected features
 			if _, ok := featsMap[strings.ToLower(items[2])]; !ok {
-				return nil, false, nil
+				return Feature{}, false, nil
 			}
 		}
 		var err error
 
 		start, err := strconv.Atoi(items[3])
 		if err != nil {
-			return nil, false, fmt.Errorf("%s: bad start: %s", items[0], items[3])
+			return Feature{}, false, fmt.Errorf("%s: bad start: %s", items[0], items[3])
 		}
 
 		end, err := strconv.Atoi(items[4])
 		if err != nil {
-			return nil, false, fmt.Errorf("%s: bad end: %s", items[0], items[4])
+			return Feature{}, false, fmt.Errorf("%s: bad end: %s", items[0], items[4])
 		}
 
 		// if start > end {
-		// 	return nil, false, fmt.Errorf("%s: start (%d) must be < end (%d)", items[0], start, end)
+		// 	return Feature{}, false, fmt.Errorf("%s: start (%d) must be < end (%d)", items[0], start, end)
 		// }
 
 		var score *float64
 		if items[5] != "." {
 			s, err := strconv.ParseFloat(items[5], 64)
 			if err != nil {
-				return nil, false, fmt.Errorf("%s: bad score: %s", items[0], items[5])
+				return Feature{}, false, fmt.Errorf("%s: bad score: %s", items[0], items[5])
 			}
 			score = &s
 		}
@@ -121,13 +121,13 @@ func ReadFilteredFeatures(file string, chrs []string, feats []string, attrs []st
 			} else if s == "-" {
 				strand = &strandNegative
 			} else {
-				return nil, false, fmt.Errorf("%s: illegal strand: %s", items[0], s)
+				return Feature{}, false, fmt.Errorf("%s: illegal strand: %s", items[0], s)
 			}
 			strand = &s
 
 			if start > end {
 				if s == "+" {
-					return nil, false, fmt.Errorf(`%s: start (%d) should be < end (%d) when the strand is "+"`, items[0], start, end)
+					return Feature{}, false, fmt.Errorf(`%s: start (%d) should be < end (%d) when the strand is "+"`, items[0], start, end)
 				} else {
 					strand = &strandNegative
 					tmp := start
@@ -143,10 +143,10 @@ func ReadFilteredFeatures(file string, chrs []string, feats []string, attrs []st
 		if items[7] != "." {
 			f, err := strconv.Atoi(items[7])
 			if err != nil {
-				return nil, false, fmt.Errorf("%s: bad frame: %s", items[0], items[7])
+				return Feature{}, false, fmt.Errorf("%s: bad frame: %s", items[0], items[7])
 			}
 			if !(f == 0 || f == 1 || f == 2) {
-				return nil, false, fmt.Errorf("%s: illegal frame: %d", items[0], f)
+				return Feature{}, false, fmt.Errorf("%s: illegal frame: %d", items[0], f)
 			}
 			frame = &f
 		}
@@ -216,7 +216,7 @@ func ReadFilteredFeatures(file string, chrs []string, feats []string, attrs []st
 				return nil, err
 			}
 			if ok {
-				features = append(features, data.(Feature))
+				features = append(features, data)
 			}
 		}
 		if readErr == io.EOF {
