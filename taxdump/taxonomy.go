@@ -731,16 +731,6 @@ func pack2uint32(a uint32, b uint32) uint64 {
 	return (uint64(b) << 32) | uint64(a)
 }
 
-func minInt(a int, vals ...int) int {
-	min := a
-	for _, v := range vals {
-		if v < min {
-			min = v
-		}
-	}
-	return min
-}
-
 func maxInt(a int, vals ...int) int {
 	min := a
 	for _, v := range vals {

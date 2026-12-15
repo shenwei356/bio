@@ -1,5 +1,10 @@
 # Changelog
 
+### v0.17.0 - 2026-12-15
+
+- fqi: retrieve reads or regions with their quality scores from plain and BGZF-compressed FASTQ. Use a compact `.fqi` to query IDs on disk or a standard `.fai` for compatibility with `samtools fqidx`.
+- fqi: reject custom FASTQ index paths that would overwrite the BGZF `.gzi` index, including paths through symlinks followed by `..`.
+
 ### v0.16.1 - 2026-11-08
 
 - gtf: report compressed-input and read errors instead of returning incomplete features.

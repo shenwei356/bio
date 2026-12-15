@@ -5,7 +5,8 @@
 
 
 
-See sub packages for details.
+For random access by sequence ID or region, see [fai](seqio/fai) for FASTA
+and [fqi](seqio/fqi) for plain or BGZF-compressed FASTQ.
 
 ## Install
 

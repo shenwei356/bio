@@ -220,7 +220,8 @@ var benchSeqs []*seq.Seq
 var _code uint64
 
 func init() {
-	rand.Seed(11)
+	// Generate reproducible benchmark inputs without changing global state.
+	rng := rand.New(rand.NewSource(11))
 
 	sizes := []int{1 << 10} //, 1 << 20, 10 << 20}
 	benchSeqs = make([]*seq.Seq, len(sizes))
@@ -230,7 +231,7 @@ func init() {
 
 		// fmt.Printf("generating pseudo DNA with length of %s ...\n", bytesize.ByteSize(size))
 		for j := 0; j < size; j++ {
-			sequence[j] = bit2base[rand.Intn(4)]
+			sequence[j] = bit2base[rng.Intn(4)]
 		}
 		benchSeqs[i], err = seq.NewSeq(seq.DNA, sequence)
 		if err != nil {

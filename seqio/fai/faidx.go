@@ -12,9 +12,6 @@ import (
 // MapWholeFile is a globle flag to decides whether map whole file
 var MapWholeFile = true
 
-var pageSize = int64(os.Getpagesize())
-var pageSizeInt = os.Getpagesize()
-
 // Faidx is
 type Faidx struct {
 	file   string
