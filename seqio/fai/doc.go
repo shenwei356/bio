@@ -1,26 +1,49 @@
 /*
-Package fai implements fasta sequence file index handling, including creating
-, reading and random accessing.
+Package fai builds and queries indexes for plain or BGZF-compressed FASTA and FASTQ.
+
+Open(path, Options{}) detects the format from the input. FASTA defaults to
+a five-column .fai and FASTQ to a compact .fai.bin. Set Options.IndexFile
+to path+".fai" or path+".fai.bin" to choose either layout for either format.
+Set Options.Rebuild after editing or recompressing the input. Recompress
+ordinary gzip with bgzip before indexing.
+
+Text indexes allow direct interval reads. FASTQ uses a sixth column for
+the quality offset. BGZF requires a .gzi, rebuilt if missing. Compact
+indexes use byte offsets for plain files and virtual offsets for BGZF,
+without a .gzi. Each lookup reads the entire record, which must be smaller
+than 4 GiB including its header and line endings. Opening a compact index
+fails if the source file size changes. A change in modification time alone
+produces a warning on standard error and allows queries to continue.
+
+SubSeq reads bases. SubSeqWithQual also returns ASCII qualities for FASTQ
+and nil qualities for FASTA. FASTQ reads must be nonempty and wrap sequence
+and quality lines at the same width. New, Create, Read and NewWithIndex
+retain their original FASTA signatures. When building a text index, each
+FASTA record requires uniform line widths except for the final line.
+Use a compact index for irregular wrapping.
+
+Matches iterates over all indexed occurrences of an ID in input order.
+Compact indexes store every occurrence. Text indexes keep the first and
+report skipped duplicates at build time. Single-record queries return
+the first match with either layout.
 
 Lines starting with ';' before the first FASTA header are skipped, including
 FHR metadata lines starting with ';~'. Comment-only files produce an empty index.
-Indexes retain absolute byte offsets into the unchanged input file; comments
+Text indexes retain uncompressed byte offsets. Comments
 are not stored in the index or returned with sequences. Lines starting with ';'
-after the first header are not skipped. FASTQ is not supported.
+after the first header are not skipped.
 
-Code of fai data structure were copied and edited from [1].
+The FASTA index structure was adapted from [biogo] and interval queries from [faidx].
 
-But I wrote the code of creating and reading fai, and so did test code.
+# General Usage
 
-Code of random accessing subsequences were copied from [2], but I extended them a lot.
+	reader, err := fai.Open("reads.fq.gz", fai.Options{})
+	checkErr(err)
+	defer reader.Close()
+	bases, qualities, err := reader.SubSeqWithQual("read1", 2, -1)
+	checkErr(err)
 
-Reference:
-
-[1]. https://github.com/biogo/biogo/blob/master/io/seqio/fai/fai.go
-
-[2]. https://github.com/brentp/faidx/blob/master/faidx.go
-
-## General Usage
+# FASTA API
 
 	import "github.com/shenwei356/bio/seqio/fai"
 
@@ -43,7 +66,7 @@ Reference:
 	seq, err := faidx.SubSeq("cel-mir-2", 15, 19)
 	checkErr(err)
 
-## Extended SubSeq
+# Extended SubSeq
 
 For extended SubSeq, negative position is allowed.
 
@@ -69,50 +92,31 @@ Examples:
 	seq, err := faidx.SubSeq("cel-mir-2", -12, -1)
 	checkErr(err)
 
-## Advanced Usage
+# Advanced Usage
 
-Function `fai.New(file string)` is a wraper to simplify the process of
-creating and reading FASTA index . Let's see what's happened inside:
+Use `fai.New(path)` for a standard index or
+`fai.NewWithCustomExt(path, path+".fai.bin")` for a compact index.
+The default key is the sequence ID. Use Matches to iterate over duplicate IDs.
 
-	func New(file string) (*Faidx, error) {
-	        fileFai := file + ".fai"
-	        var index Index
-	        if _, err := os.Stat(fileFai); os.IsNotExist(err) {
-	                index, err = Create(file)
-	                if err != nil {
-	                        return nil, err
-	                }
-	        } else {
-	                index, err = Read(fileFai)
-	                if err != nil {
-	                        return nil, err
-	                }
-	        }
+To use full headers as keys, build a separate text index with
+`fai.CreateWithFullHead(path, path+".seqkit.fai")`, then pass the returned
+index to `fai.NewWithIndex(path, index)`. To extract a different field,
+use `fai.CreateWithIDRegexp(path, indexPath, pattern)` with a capturing group.
 
-	        return NewWithIndex(file, index)
-	}
+# More Advanced Usages
 
-By default, sequence ID is used as key in FASTA index file.
-Inside the package, a regular expression is used to get sequence ID from
-full head. The default value is `^([^\s]+)\s?`, i.e. getting
-first non-space characters of head.
-So you can just use `fai.Create(file string)` to create .fai file.
-
-If you want to use full head instead of sequence ID (first non-space characters of head),
-you could use `fai.CreateWithIDRegexp(file string, idRegexp string)` to create faidx.
-Here, the `idRegexp` should be `^(.+)$`. For convenience, you can use another function
-`CreateWithFullHead`.
-
-## More Advanced Usages
-
-Note that, ***by default, whole file is mapped into shared memory***,
-which is OK for small files (smaller than your RAM).
-For very big files, you should disable that.
-Instead, file seeking is used.
+For plain files, Open accepts Options.NoMmap. Legacy constructors use MapWholeFile.
+For BGZF with a text index, SetCacheSize(32 << 20) enables a 32 MiB cache
+of decoded blocks. The default is zero. Configure it before concurrent
+queries. Stream returns a seekable view of the uncompressed input for
+text indexes. Its size is an upper bound for BGZF. Close readers after use.
 
 	// change the global variable
 	fai.MapWholeFile = false
 
 	// then do other things
+
+[biogo]: https://github.com/biogo/biogo/blob/master/io/seqio/fai/fai.go
+[faidx]: https://github.com/brentp/faidx/blob/master/faidx.go
 */
 package fai

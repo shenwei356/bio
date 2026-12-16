@@ -1,5 +1,12 @@
 # Changelog
 
+### v0.18.0 - 2026-12-16
+
+- fai: use `Open` for plain or BGZF-compressed FASTA and FASTQ. FASTA defaults to `.fai` and FASTQ to `.fai.bin`. Use `SubSeqWithQual` for qualities.
+- fai: reduce memory allocations for compact queries. Use `Matches` with `.fai.bin` to retrieve duplicate IDs in input order. Text indexes keep the first record.
+- fai: reject irregular FASTA wrapping that would give incorrect text index offsets. Preserve final line endings in raw queries and reject position zero in `Base`.
+- fqi: deprecated in favor of `fai`. Rebuild compact FASTQ indexes as `.fai.bin`. Existing `.fqi` files are ignored.
+
 ### v0.17.0 - 2026-12-15
 
 - fqi: retrieve reads or regions with their quality scores from plain and BGZF-compressed FASTQ. Use a compact `.fqi` to query IDs on disk or a standard `.fai` for compatibility with `samtools fqidx`.

@@ -50,3 +50,16 @@ func TestReadReportsIOErrors(t *testing.T) {
 		t.Fatal("reading a directory as an index succeeded")
 	}
 }
+
+// TestReadDuplicateKeys keeps the first row even for externally written indexes.
+func TestReadDuplicateKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "input.fai")
+	writeFile(t, path, "a\t1\t3\t1\t2\na\t2\t8\t2\t3\n")
+	if rows, err := Read(path); err != nil || len(rows) != 1 || rows["a"].Start != 3 {
+		t.Fatalf("FASTA: %v %v", rows, err)
+	}
+	writeFile(t, path, "a\t1\t3\t1\t2\t7\na\t2\t12\t2\t3\t17\n")
+	if rows, err := ReadFastq(path); err != nil || len(rows) != 1 || rows["a"].QualStart != 7 {
+		t.Fatalf("FASTQ: %v %v", rows, err)
+	}
+}

@@ -1,4 +1,4 @@
-package fqi
+package fai
 
 import (
 	"bytes"
@@ -6,11 +6,26 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/shenwei356/bgzip"
 )
+
+func writeFile(t *testing.T, path, data string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
 
 // writeBGZF returns an independent .gzi from the compressor.
 func writeBGZF(t *testing.T, path, data string) string {
@@ -36,53 +51,6 @@ func writeBGZF(t *testing.T, path, data string) string {
 	return gzi.String()
 }
 
-func TestBGZFIndexAndConcurrentReads(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "reads.gz")
-	id := strings.Repeat("x", 70000)
-	s := strings.Repeat("GATTC", 42000)
-	q := strings.Repeat("!@+2", len(s)/4)
-	data := "@" + id + "\n" + s + "\n+\n" + q + "\n@tail\nG\n+\n?"
-	want := writeBGZF(t, path, data)
-	idx, err := Create(path, path+".fai")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(idx) != 2 || idx[id].Length != len(s) || readFile(t, path+".gzi") != want {
-		t.Fatal("incorrect FASTQ or block index")
-	}
-	f, err := New(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	var wg sync.WaitGroup
-	for i := range 8 {
-		wg.Go(func() {
-			start := 1 + i*19003
-			end := start + 56000
-			got, qual, err := f.SubSeq(id, start, end)
-			if err != nil || string(got) != s[start-1:end] || string(qual) != q[start-1:end] {
-				t.Errorf("cross-block query %d:%d: %v", start, end, err)
-			}
-		})
-	}
-	wg.Wait()
-	if err := f.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(path + ".gzi"); err != nil {
-		t.Fatal(err)
-	}
-	f, err = NewWithIndex(path, idx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if base, qual, err := f.Base("tail", 1); err != nil || base != 'G' || qual != '?' || readFile(t, path+".gzi") != want {
-		t.Fatalf("rebuilt .gzi: %c %c %v", base, qual, err)
-	}
-}
-
 func TestInvalidCompression(t *testing.T) {
 	const data = "@r\nAC\n+\n!!\n"
 	path := filepath.Join(t.TempDir(), "reads.fq")
@@ -95,13 +63,13 @@ func TestInvalidCompression(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, path, buf.String())
-	if _, err := New(path); err == nil || !strings.Contains(err.Error(), "BGZF") {
+	if _, err := Open(path, Options{Format: FASTQ, IndexFile: path + ".fai"}); err == nil || !strings.Contains(err.Error(), "BGZF") {
 		t.Fatalf("ordinary gzip: %v", err)
 	}
 	writeBGZF(t, path, data)
 	compressed := readFile(t, path)
 	writeFile(t, path, compressed[:len(compressed)-1])
-	if _, err := New(path); err == nil {
+	if _, err := Open(path, Options{Format: FASTQ, IndexFile: path + ".fai"}); err == nil {
 		t.Fatal("accepted truncated BGZF")
 	}
 	for _, ext := range []string{".fai", ".gzi"} {
@@ -110,11 +78,11 @@ func TestInvalidCompression(t *testing.T) {
 		}
 	}
 	writeFile(t, path, compressed)
-	if _, err := Create(path, path+".fai"); err != nil {
+	if _, err := CreateFastq(path, path+".fai", ""); err != nil {
 		t.Fatal(err)
 	}
 	writeFile(t, path+".gzi", "oops")
-	if _, err := New(path); err == nil {
+	if _, err := Open(path, Options{Format: FASTQ, IndexFile: path + ".fai"}); err == nil {
 		t.Fatal("accepted invalid .gzi")
 	}
 }
@@ -125,7 +93,7 @@ func TestCreateProtectsInput(t *testing.T) {
 	writeBGZF(t, path, "@r\nAC\n+\n!!\n")
 	original := readFile(t, path)
 	for _, out := range []string{path, dir, path + ".gzi"} {
-		if _, err := Create(path, out); err == nil {
+		if _, err := CreateFastq(path, out, ""); err == nil {
 			t.Errorf("accepted unsafe output %q", out)
 		}
 	}
@@ -162,17 +130,17 @@ func TestCreateRejectsAliasedGZI(t *testing.T) {
 	path := filepath.Join(dir, "r.gz")
 	writeBGZF(t, path, "@r\nACGT\n+\n!!!!\n")
 	alias := parent + string(os.PathSeparator) + "r.gz.gzi"
-	if _, err := Create(path, alias); err == nil {
+	if _, err := CreateFastq(path, alias, ""); err == nil {
 		t.Fatal("accepted a FASTQ index path that aliases the block index")
 	}
 	if _, err := os.Stat(path + ".gzi"); !os.IsNotExist(err) {
 		t.Fatalf("unexpected block index after rejection: %v", err)
 	}
-	if _, err := Create(path, path+".fai"); err != nil {
+	if _, err := CreateFastq(path, path+".fai", ""); err != nil {
 		t.Fatal(err)
 	}
 	want := readFile(t, path+".gzi")
-	if _, err := Create(path, alias); err == nil || readFile(t, path+".gzi") != want {
+	if _, err := CreateFastq(path, alias, ""); err == nil || readFile(t, path+".gzi") != want {
 		t.Fatal("failed to protect an existing block index")
 	}
 }

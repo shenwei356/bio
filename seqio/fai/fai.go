@@ -3,405 +3,316 @@ package fai
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/shenwei356/bgzip"
 )
 
-const faiReaderSize = 64 << 10
+const faiReaderSize = 64 << 10 // text index buffer size
 
-// Record is FASTA index record
+// Record describes one five-column text index row.
 type Record struct {
-	Name         string
-	Length       int
-	Start        int64
-	BasesPerLine int
-	BytesPerLine int
+	Name         string // ID or full header used as key
+	Length       int    // total number of bases
+	Start        int64  // zero-based uncompressed offset of the first base
+	BasesPerLine int    // bases per complete line
+	BytesPerLine int    // bytes per complete line including line endings
 }
 
 // Index is FASTA index
 type Index map[string]Record
 
-// Read faidx from .fai file
-func Read(fileFai string) (Index, error) {
-	fh, err := os.Open(fileFai)
-	if err != nil {
-		return nil, fmt.Errorf("read faidx: %s", err)
-	}
-	defer fh.Close()
-
-	index := make(map[string]Record)
-
-	scanner := bufio.NewScanner(fh)
-	// Accept the same header lengths as index creation without a fixed token limit.
-	scanner.Buffer(nil, int(^uint(0)>>1))
-	items := make([]string, 5)
-	var line, name string
-	var length int
-	var start int64
-	var BasesPerLine, bytesPerLine int
-	for scanner.Scan() {
-		line = scanner.Text()
-		if line != "" {
-			line = dropCRStr(line)
-			stringSplitNByByte(line, '\t', 5, &items)
-			if len(items) != 5 {
-				return nil, fmt.Errorf("invalid fai records: %s", line)
-			}
-			name = items[0]
-
-			length, err = strconv.Atoi(items[1])
-			if err != nil {
-				return nil, fmt.Errorf("invalid fai records: %s", line)
-			}
-
-			start, err = strconv.ParseInt(items[2], 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("invalid fai records: %s", line)
-			}
-
-			BasesPerLine, err = strconv.Atoi(items[3])
-			if err != nil {
-				return nil, fmt.Errorf("invalid fai records: %s", line)
-			}
-
-			bytesPerLine, err = strconv.Atoi(items[4])
-			if err != nil {
-				return nil, fmt.Errorf("invalid fai records: %s", line)
-			}
-
-			index[name] = Record{
-				Name:         name,
-				Length:       length,
-				Start:        start,
-				BasesPerLine: BasesPerLine,
-				BytesPerLine: bytesPerLine,
-			}
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("read faidx: %w", err)
-	}
-
-	return index, nil
+// Entry is the common view of a text row. FASTA has no quality offset.
+type Entry struct {
+	Name         string // Indexed read ID.
+	Length       int    // Number of bases.
+	Start        int64  // Zero-based byte offset of the first base.
+	BasesPerLine int    // Bases per complete line.
+	BytesPerLine int    // Bytes per complete line, including LF or CRLF.
+	QualStart    int64  // Zero-based byte offset of the first quality score.
 }
 
-// CreateWithFullHead uses full head instead of just sequence ID
+// FastqIndex holds six-column rows. FASTA keeps its original smaller Record type.
+type FastqIndex map[string]Entry
+
+// validFastq checks the layout before any offset arithmetic or allocation.
+func (r Entry) validFastq() bool {
+	if r.Name == "" || r.Length <= 0 || r.Start < 3 || r.QualStart <= r.Start || r.BasesPerLine <= 0 ||
+		r.BasesPerLine > r.Length || r.BytesPerLine <= r.BasesPerLine {
+		return false
+	}
+	newline := r.BytesPerLine - r.BasesPerLine
+	if newline > 2 {
+		return false
+	}
+	// Both spans must fit, with at least "\n+\n" between them.
+	lines := int64((r.Length - 1) / r.BasesPerLine)
+	if lines > (math.MaxInt64-int64(r.Length))/int64(newline) {
+		return false
+	}
+	span := int64(r.Length) + lines*int64(newline)
+	return span <= r.QualStart-r.Start-3 && span <= math.MaxInt64-r.QualStart
+}
+
+// record projects an entry onto the five standard FASTA fields.
+func (r Entry) record() Record {
+	return Record{r.Name, r.Length, r.Start, r.BasesPerLine, r.BytesPerLine}
+}
+
+// Read loads a five-column FASTA index.
+func Read(path string) (Index, error) {
+	fa, _, err := readText(path, FASTA)
+	return fa, err
+}
+
+// ReadFastq loads a six-column FASTQ index.
+func ReadFastq(path string) (FastqIndex, error) {
+	_, fq, err := readText(path, FASTQ)
+	return fq, err
+}
+
+// readText enforces one row format throughout the index.
+func readText(path string, format Format) (Index, FastqIndex, error) {
+	if strings.HasSuffix(path, CompactExt) {
+		return nil, nil, errors.New("use Open for compact indexes")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer file.Close()
+	// Estimate the number of rows from a bounded sample to avoid repeated
+	// map growth. Cap the hint for files with highly variable header sizes.
+	const sampleSize = 4 << 10
+	const maxHint = 1 << 18 // at most 262,144 rows before observing actual names
+	reader := bufio.NewReaderSize(file, sampleSize)
+	hint := 0
+	if info, err := file.Stat(); err == nil && info.Size() >= sampleSize {
+		sample, err := reader.Peek(sampleSize)
+		if err != nil && err != io.EOF {
+			return nil, nil, fmt.Errorf("read %s: %w", path, err)
+		}
+		rows := bytes.Count(sample, []byte{'\n'})
+		// Early offsets often have fewer digits. Reserve conservatively to
+		// avoid overallocating the table, especially with two FASTQ offsets.
+		estimate := info.Size() / sampleSize * int64(rows)
+		hint = int(min(maxHint, estimate-estimate/4))
+	}
+	fa, fq := newMaps(format, hint)
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(nil, math.MaxInt)
+	for line := 1; scanner.Scan(); line++ {
+		row := scanner.Bytes()
+		if len(row) == 0 {
+			continue
+		}
+		r, ok := parseRecord(row, format)
+		if !ok {
+			return nil, nil, fmt.Errorf("%s:%d: invalid %s index record", path, line, format)
+		}
+		if format == FASTQ {
+			if _, exists := fq[r.Name]; !exists {
+				fq[r.Name] = r
+			}
+		} else if _, exists := fa[r.Name]; !exists {
+			fa[r.Name] = r.record()
+		}
+	}
+	if err = scanner.Err(); err != nil {
+		return nil, nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	return fa, fq, nil
+}
+
+// parseRecord copies only the ID out of the scanner's reusable buffer.
+func parseRecord(row []byte, format Format) (Entry, bool) {
+	name, rest, ok := bytes.Cut(row, []byte{'\t'})
+	if !ok {
+		return Entry{}, false
+	}
+	var fields [5]int64
+	nfields := 4
+	if format == FASTQ {
+		nfields++
+	}
+	for i := range nfields {
+		field, tail, more := bytes.Cut(rest, []byte{'\t'})
+		n, err := strconv.ParseInt(string(field), 10, 64)
+		if err != nil || n < 0 || more != (i < nfields-1) {
+			return Entry{}, false
+		}
+		fields[i], rest = n, tail
+	}
+	if fields[0] > math.MaxInt || fields[2] > math.MaxInt || fields[3] > math.MaxInt {
+		return Entry{}, false
+	}
+	r := Entry{string(name), int(fields[0]), fields[1], int(fields[2]), int(fields[3]), fields[4]}
+	return r, format == FASTA || r.validFastq()
+}
+
+// newMaps allocates only the table for the selected format.
+func newMaps(format Format, hint int) (Index, FastqIndex) {
+	if format == FASTQ {
+		return nil, make(FastqIndex, hint)
+	}
+	return make(Index, hint), nil
+}
+
+// Create indexes FASTA with IDRegexp, retaining the original public API.
+func Create(fileSeq, fileFai string) (Index, error) {
+	re := IDRegexp
+	if re != nil && re.String() == defaultIDRegexp {
+		re = nil
+	}
+	idx, _, err := createText(fileSeq, fileFai, FASTA, re)
+	return idx, err
+}
+
+// CreateWithFullHead uses complete FASTA headers as keys.
 func CreateWithFullHead(fileSeq, fileFai string) (Index, error) {
 	return CreateWithIDRegexp(fileSeq, fileFai, `^(.+)$`)
 }
 
-// CreateWithIDRegexp uses custom regular expression to get sequence ID
-func CreateWithIDRegexp(fileSeq, fileFai string, idRegexp string) (Index, error) {
-	idRegexpCompiled, err := regexp.Compile(idRegexp)
+// CreateWithIDRegexp uses the first capturing group as the FASTA key.
+func CreateWithIDRegexp(fileSeq, fileFai, pattern string) (Index, error) {
+	re, err := compileID(pattern)
 	if err != nil {
-		return nil, fmt.Errorf("fail to compile idRegexp %q: %w", idRegexp, err)
+		return nil, err
 	}
-	if idRegexpCompiled.NumSubexp() == 0 {
+	idx, _, err := createText(fileSeq, fileFai, FASTA, re)
+	return idx, err
+}
+
+// CreateFastq writes a FASTQ text index. An empty pattern selects the first word.
+func CreateFastq(fileSeq, fileFai, pattern string) (FastqIndex, error) {
+	if pattern == "" {
+		pattern = defaultIDRegexp
+	}
+	re, err := compileID(pattern)
+	if err != nil {
+		return nil, err
+	}
+	_, idx, err := createText(fileSeq, fileFai, FASTQ, re)
+	return idx, err
+}
+
+// compileID uses nil for fast first-word parsing.
+func compileID(pattern string) (*regexp.Regexp, error) {
+	if pattern == defaultIDRegexp {
+		return nil, nil
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, fmt.Errorf("fail to compile idRegexp %q: %w", pattern, err)
+	}
+	if re.NumSubexp() == 0 {
 		return nil, fmt.Errorf("regular expression must contain a capturing group for the ID; default: %s", defaultIDRegexp)
 	}
-	return create(fileSeq, fileFai, idRegexpCompiled, idRegexp == defaultIDRegexp)
+	return re, nil
 }
 
-// Create .fai for file. Empty files, leading LF-only blank lines, and leading
-// ';' comment lines are allowed. Index offsets refer to the original file.
-func Create(fileSeq, fileFai string) (Index, error) {
-	idRegexp := IDRegexp
-	if idRegexp == nil {
-		idRegexp = regexp.MustCompile(defaultIDRegexp)
-	}
-	return create(fileSeq, fileFai, idRegexp, idRegexp.String() == defaultIDRegexp)
-}
+// emitRecord receives one complete record and its physical or virtual extent.
+type emitRecord func(Entry, uint64, int64) error
 
-// create builds an index while preserving the original FASTA byte offsets.
-func create(fileSeq, fileFai string, idRegexp *regexp.Regexp, isUsingDefaultIDRegexp bool) (Index, error) {
-	fh, err := os.Open(fileSeq)
-	if err != nil {
-		return nil, fmt.Errorf("fail to open seq file: %s", err)
-	}
-	defer fh.Close()
-
-	outfh, err := os.Create(fileFai)
-	if err != nil {
-		return nil, fmt.Errorf("fail to write fai file: %s", err)
-	}
-	// Remove incomplete indexes so a failed creation cannot succeed on retry.
-	complete := false
-	defer func() {
-		outfh.Close()
-		if !complete {
-			os.Remove(fileFai)
+// scanRecords shares block decoding and offsets while retaining the two grammars.
+func scanRecords(f *os.File, compressed bool, blocks *bgzip.Index, format Format, re *regexp.Regexp, emit emitRecord) error {
+	if format == FASTQ {
+		b := fastqBuilder{idRegexp: re, emit: emit}
+		if err := scan(f, compressed, blocks, b.writeChunk); err != nil {
+			return err
 		}
-	}()
-
-	index := make(map[string]Record)
-
-	reader := bufio.NewReaderSize(fh, faiReaderSize)
-	checkSeqType := true
-	var hasSeq bool
-	var state faiSequenceState
-	var offset int64
-	var scratch []byte
-	var tail []byte // final sequence line without a newline
-	for {
-		var line []byte
-		line, err = readFAILine(reader, &scratch)
-		if err != nil && err != io.EOF {
-			return nil, fmt.Errorf("read fasta file: %w", err)
-		}
-		// Match fastx/xopen's handling of a UTF-8 BOM, retaining byte offsets.
-		if offset == 0 && bytes.HasPrefix(line, []byte("\xef\xbb\xbf")) {
-			line = line[3:]
-			offset = 3
-		}
-		if len(line) == 0 {
-			break
-		}
-
-		if checkSeqType {
-			// Only LF-only blank lines and ';' comment lines (the original FASTA
-			// convention) may precede the first FASTA header.
-			if len(line) == 1 && line[0] == '\n' {
-				offset++
-				continue
-			}
-			if line[0] == ';' {
-				offset += int64(len(line))
-				if err == io.EOF {
-					break
-				}
-				continue
-			}
-			if line[0] == '@' {
-				return nil, fmt.Errorf("FASTQ format not supported")
-			}
-			checkSeqType = false
-		}
-
-		if line[0] == '>' {
-			if hasSeq {
-				if err := state.finish(index, outfh, idRegexp, isUsingDefaultIDRegexp, nil, false); err != nil {
-					return nil, err
-				}
-			}
-			hasSeq = true
-			head := line[1:]
-			if err != io.EOF {
-				head = head[:len(head)-1] // strip the terminating LF
-			}
-			state.reset(dropCR(head), offset+int64(len(line)))
-		} else if hasSeq {
-			if err == io.EOF {
-				tail = dropCR(line)
-				break
-			}
-			state.addLine(line)
-		} else {
-			return nil, fmt.Errorf("invalid fasta file: %s", fileSeq)
-		}
-		offset += int64(len(line))
-		if err == io.EOF {
-			break
-		}
+		return b.finish()
 	}
-
-	if hasSeq {
-		if err := state.finish(index, outfh, idRegexp, isUsingDefaultIDRegexp, tail, true); err != nil {
-			return nil, err
-		}
-	}
-	complete = true
-	return index, nil
-}
-
-type faiLineWidths struct {
-	last        int
-	transitions int
-	started     bool
-	invalid     bool
-}
-
-func (w *faiLineWidths) add(width int) {
-	if !w.started {
-		w.last = width
-		w.started = true
-		return
-	}
-	if width == w.last {
-		return
-	}
-	// Preserve the previous rule: line widths may change once, and only to a
-	// shorter final width.
-	w.transitions++
-	if w.transitions > 1 || width > w.last {
-		w.invalid = true
-	}
-	w.last = width
-}
-
-type faiSequenceState struct {
-	name          []byte
-	start         int64
-	length        int
-	firstSeqWidth int
-	firstWidth    int
-	hasLine       bool
-
-	widths              faiLineWidths
-	pendingEmptyWidths  faiLineWidths
-	hasPendingEmptyLine bool
-}
-
-func (s *faiSequenceState) reset(name []byte, start int64) {
-	s.name = append(s.name[:0], name...)
-	s.start = start
-	s.length = 0
-	s.hasLine = false
-	s.widths = faiLineWidths{}
-	s.pendingEmptyWidths = faiLineWidths{}
-	s.hasPendingEmptyLine = false
-}
-
-func (s *faiSequenceState) addLine(line []byte) {
-	lineWidth := len(line)
-	seqWidth := len(dropCR(line[:lineWidth-1]))
-	s.length += seqWidth
-	if !s.hasLine {
-		s.firstSeqWidth = seqWidth
-		s.firstWidth = lineWidth
-		s.hasLine = true
-	}
-
-	if seqWidth == 0 {
-		// Trailing empty lines are ignored by the existing FAI validation.
-		// Keep their tentative state until another non-empty line appears.
-		if !s.hasPendingEmptyLine {
-			s.pendingEmptyWidths = s.widths
-			s.hasPendingEmptyLine = true
-		}
-		s.pendingEmptyWidths.add(lineWidth)
-		return
-	}
-
-	if s.hasPendingEmptyLine {
-		s.widths = s.pendingEmptyWidths
-		s.hasPendingEmptyLine = false
-	}
-	s.widths.add(lineWidth)
-}
-
-// finish validates and writes a sequence, including an optional unterminated tail.
-func (s *faiSequenceState) finish(index Index, out io.Writer, idRegexp *regexp.Regexp, isUsingDefaultIDRegexp bool, tail []byte, warnNoFinalNewline bool) error {
-	id := string(parseHeadID(idRegexp, isUsingDefaultIDRegexp, s.name))
-	if strings.Contains(id, "\t") {
-		id = reTabs.ReplaceAllString(id, " ")
-	}
-	if s.widths.invalid {
-		return fmt.Errorf("different line length in sequence: %s. Please format the file with 'seqkit seq'", id)
-	}
-	if warnNoFinalNewline && len(tail) > 0 {
-		fmt.Fprintln(os.Stderr, `[WARNING]: newline character ('\n') not detected at end of file, truncated file?`)
-	}
-
-	length := s.length + len(tail)
-	if !s.hasLine && len(tail) > 0 {
-		// A single unterminated sequence line still needs widths for random access.
-		s.firstSeqWidth = len(tail)
-		s.firstWidth = len(tail)
-	}
-	if _, ok := index[id]; ok {
-		os.Stderr.WriteString(fmt.Sprintf("[fai warning] ignoring duplicate sequence \"%s\" at byte offset %d\n", id, s.start))
-		return nil
-	}
-	if _, err := fmt.Fprintf(out, "%s\t%d\t%d\t%d\t%d\n", id, length, s.start, s.firstSeqWidth, s.firstWidth); err != nil {
+	b := fastaBuilder{id: re, compact: blocks == nil, emit: emit}
+	if err := scan(f, compressed, blocks, b.chunk); err != nil {
 		return err
 	}
-	index[id] = Record{
-		Name:         id,
-		Length:       length,
-		Start:        s.start,
-		BasesPerLine: s.firstSeqWidth,
-		BytesPerLine: s.firstWidth,
-	}
-	return nil
+	return b.finishInput()
 }
 
-func readFAILine(reader *bufio.Reader, scratch *[]byte) ([]byte, error) {
-	line, err := reader.ReadSlice('\n')
-	if err != bufio.ErrBufferFull {
-		return line, err
+// createText publishes rows and BGZF block boundaries after a successful scan.
+func createText(fileSeq, path string, format Format, re *regexp.Regexp) (Index, FastqIndex, error) {
+	if strings.HasSuffix(path, CompactExt) {
+		return nil, nil, errors.New("use a text index path without .fai.bin")
 	}
-
-	*scratch = append((*scratch)[:0], line...)
-	for err == bufio.ErrBufferFull {
-		line, err = reader.ReadSlice('\n')
-		*scratch = append(*scratch, line...)
+	f, compressed, err := openFile(fileSeq)
+	if err != nil {
+		return nil, nil, err
 	}
-	return *scratch, err
-}
-
-// ------------------------------------------------------------
-
-var defaultIDRegexp = `^(\S+)\s?`
-
-var reTabs = regexp.MustCompile(`\t+`)
-
-// IDRegexp is regexp for parsing record id
-var IDRegexp = regexp.MustCompile(defaultIDRegexp)
-
-func parseHeadID(idRegexp *regexp.Regexp, isUsingDefaultIDRegexp bool, head []byte) []byte {
-	if isUsingDefaultIDRegexp {
-		if i := bytes.IndexByte(head, ' '); i > 0 {
-			return head[0:i]
+	defer f.Close()
+	if err = checkOutput(f, path, compressed); err != nil {
+		return nil, nil, err
+	}
+	fa, fq := newMaps(format, 0)
+	perm := os.FileMode(0666)
+	if format == FASTQ {
+		perm = 0600
+	}
+	var skipped uint64
+	err = writeIndex(path, perm, func(w io.Writer) error {
+		out := bufio.NewWriterSize(w, faiReaderSize)
+		var blocks bgzip.Index
+		emit := func(r Entry, _ uint64, _ int64) error {
+			var duplicate bool
+			if format == FASTQ {
+				_, duplicate = fq[r.Name]
+				if !duplicate {
+					fq[r.Name] = r
+				}
+			} else {
+				_, duplicate = fa[r.Name]
+				if !duplicate {
+					fa[r.Name] = r.record()
+				}
+			}
+			if duplicate {
+				skipped++
+				if skipped == 1 {
+					fmt.Fprintf(os.Stderr, "[fai warning] duplicate ID %q, keeping the first record\n", r.Name)
+				}
+				return nil
+			}
+			row := append(out.AvailableBuffer(), r.Name...)
+			for _, n := range [...]int64{int64(r.Length), r.Start, int64(r.BasesPerLine), int64(r.BytesPerLine)} {
+				row = strconv.AppendInt(append(row, '\t'), n, 10)
+			}
+			if format == FASTQ {
+				row = strconv.AppendInt(append(row, '\t'), r.QualStart, 10)
+			}
+			_, err := out.Write(append(row, '\n'))
+			return err
 		}
-		if i := bytes.IndexByte(head, '\t'); i > 0 {
-			return head[0:i]
+		if err := scanRecords(f, compressed, &blocks, format, re, emit); err != nil {
+			return err
 		}
-		return head
-	}
-
-	found := idRegexp.FindSubmatch(head)
-	if len(found) < 2 { // not match or no capturing group
-		return head
-	}
-	return found[1]
-}
-
-func dropCR(data []byte) []byte {
-	if len(data) > 0 && data[len(data)-1] == '\r' {
-		return data[0 : len(data)-1]
-	}
-	return data
-}
-
-func dropCRStr(data string) string {
-	if len(data) > 0 && data[len(data)-1] == '\r' {
-		return data[0 : len(data)-1]
-	}
-	return data
-}
-
-func stringSplitNByByte(s string, sep byte, n int, a *[]string) {
-	if a == nil {
-		tmp := make([]string, n)
-		a = &tmp
-	}
-
-	n--
-	i := 0
-	for i < n {
-		m := strings.IndexByte(s, sep)
-		if m < 0 {
-			break
+		if err := out.Flush(); err != nil {
+			return err
 		}
-		(*a)[i] = s[:m]
-		s = s[m+1:]
-		i++
+		if compressed {
+			return writeGZI(fileSeq, &blocks)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
-	(*a)[i] = s
+	if skipped > 0 {
+		fmt.Fprintf(os.Stderr, "[fai warning] skipped duplicate records: %d\n", skipped)
+	}
+	return fa, fq, nil
+}
 
-	(*a) = (*a)[:i+1]
+// CreateCompact builds a compact FASTA index.
+func CreateCompact(fileSeq, path string) error { return createCompact(fileSeq, path, FASTA, runRows) }
+
+// CreateCompactFastq builds a compact FASTQ index.
+func CreateCompactFastq(fileSeq, path string) error {
+	return createCompact(fileSeq, path, FASTQ, runRows)
 }

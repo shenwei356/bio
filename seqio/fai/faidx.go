@@ -1,154 +1,328 @@
 package fai
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
+	"iter"
+	"math"
 	"os"
-
-	"github.com/edsrzf/mmap-go"
 )
 
-// MapWholeFile is a globle flag to decides whether map whole file
+// MapWholeFile enables mmap for plain text indexes. Set before opening readers.
 var MapWholeFile = true
 
-// Faidx is
+// Faidx provides concurrent reads. Keep the index and input unchanged until Close.
 type Faidx struct {
-	file   string
-	reader *os.File
-	Index  Index
-	mmap   mmap.MMap
+	Index      Index      // original five-column FASTA map, nil for FASTQ or compact indexes
+	FastqIndex FastqIndex // six-column FASTQ map, nil for FASTA or compact indexes
+	format     Format
+	source     *source
 }
 
-// New try to get Faidx from fasta file
-func New(fileSeq string) (*Faidx, error) {
-	fileFai := fileSeq + ".fai"
-	return NewWithCustomExt(fileSeq, fileFai)
-}
+// IsFastq reports whether queries can return qualities.
+func (f *Faidx) IsFastq() bool { return f.format == FASTQ }
 
-// NewWithCustomExt try to get Faidx from fasta file, and .fai is specified
-func NewWithCustomExt(fileSeq, fileFai string) (*Faidx, error) {
-	var index Index
-	if _, err := os.Stat(fileFai); os.IsNotExist(err) {
-		index, err = Create(fileSeq, fileFai)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		index, err = Read(fileFai)
-		if err != nil {
-			return nil, err
-		}
+// Entry returns metadata for a text index, without copying the whole map.
+func (f *Faidx) Entry(id string) (Entry, bool) {
+	if f.IsFastq() {
+		r, ok := f.FastqIndex[id]
+		return r, ok
 	}
-
-	return NewWithIndex(fileSeq, index)
+	r, ok := f.Index[id]
+	return r.entry(), ok
 }
 
-// NewWithIndex return faidx from file and readed Index.
-// Useful for using custom IDRegexp
-func NewWithIndex(file string, index Index) (*Faidx, error) {
-	reader, err := os.Open(file)
-	if err != nil {
-		return nil, fmt.Errorf("fail to open seq file: %s", err)
-	}
+// entry expands a legacy FASTA row only for the duration of a lookup.
+func (r Record) entry() Entry {
+	return Entry{r.Name, r.Length, r.Start, r.BasesPerLine, r.BytesPerLine, 0}
+}
 
-	var m mmap.MMap
-	// An empty index needs no mapped data; mmap rejects zero-byte files.
-	if MapWholeFile && len(index) > 0 {
-		m, err = mmap.Map(reader, mmap.RDONLY, 0)
-		if err != nil {
-			_ = reader.Close()
-			return nil, fmt.Errorf("mmap err: %s", err)
+// Entries iterates text index entries in unspecified order. Compact indexes
+// store only hashes and cannot enumerate names.
+func (f *Faidx) Entries() iter.Seq2[string, Entry] {
+	return func(yield func(string, Entry) bool) {
+		for name, r := range f.Index {
+			if !yield(name, r.entry()) {
+				return
+			}
+		}
+		for name, r := range f.FastqIndex {
+			if !yield(name, r) {
+				return
+			}
 		}
 	}
-
-	return &Faidx{file, reader, index, m}, nil
 }
 
-// p is 0-based
-func position(r Record, p int) int64 {
-	if p < 0 {
-		p = 0
+// IsCompact reports whether lookups use the binary index.
+func (f *Faidx) IsCompact() bool { return f.source.IsCompact() }
+
+// Stream returns a seekable view of the uncompressed text for a text index.
+// Size is an upper bound for BGZF. Compact and closed readers return nil.
+func (f *Faidx) Stream() *io.SectionReader {
+	if f.source.Reader == nil || f.IsCompact() {
+		return nil
 	}
-	if p > r.Length {
-		p = r.Length
-	}
-	return r.Start + int64(p/r.BasesPerLine*r.BytesPerLine+p%r.BasesPerLine)
+	return io.NewSectionReader(f.source.Reader, 0, f.source.Limit)
 }
 
-// ErrSeqNotExists means that sequence not exists
-var ErrSeqNotExists = fmt.Errorf("sequence not exists")
+// SetCacheSize configures decoded BGZF cache bytes before queries. Zero disables it.
+func (f *Faidx) SetCacheSize(bytes int) error { return f.source.SetCacheSize(bytes) }
 
 // ErrPositionOutOfRange means that a requested base is outside the sequence.
 var ErrPositionOutOfRange = errors.New("position out of range")
 
-// SubSeq returns subsequence of chr from start to end. start and end are 1-based.
-func (f *Faidx) SubSeq(chr string, start int, end int) ([]byte, error) {
-	sequence, err := f.SubSeqNotCleaned(chr, start, end)
-	if err != nil {
-		return nil, err
-	}
-	return cleanSeq(sequence), nil
+// SubSeq reads just the bases in a 1-based inclusive interval.
+func (f *Faidx) SubSeq(id string, start, end int) ([]byte, error) {
+	bases, _, err := f.read(id, start, end, true, false)
+	return bases, err
 }
 
-// SubSeqNotCleaned returns subsequence of chr from start to end.
-// start and end are 1-based.
-// "\r" and "\n"  are not cleaned.
-func (f *Faidx) SubSeqNotCleaned(chr string, start int, end int) ([]byte, error) {
-	index, ok := f.Index[chr]
-	if !ok {
-		return nil, ErrSeqNotExists
-	}
+// SubSeqNotCleaned retains line breaks, including the terminator of a
+// complete line for legacy FASTA text indexes.
+func (f *Faidx) SubSeqNotCleaned(id string, start, end int) ([]byte, error) {
+	bases, _, err := f.read(id, start, end, false, false)
+	return bases, err
+}
 
-	if index.Length == 0 {
-		return []byte{}, nil
-	}
+// SubSeqWithQual reads bases and matching ASCII quality scores in one lookup.
+// FASTA returns nil qualities. Negative coordinates count from the end.
+func (f *Faidx) SubSeqWithQual(id string, start, end int) ([]byte, []byte, error) {
+	return f.read(id, start, end, true, true)
+}
 
-	start, end, ok = SubLocation(index.Length, start, end)
-	if !ok {
-		return []byte{}, nil
-	}
+// SubSeqWithQualNotCleaned also retains the original line breaks.
+func (f *Faidx) SubSeqWithQualNotCleaned(id string, start, end int) ([]byte, []byte, error) {
+	return f.read(id, start, end, false, true)
+}
 
-	pstart := position(index, start-1)
-	pend := position(index, end)
-	if f.mmap != nil {
-		if pend > int64(len(f.mmap)) { // for truncated file
-			pend = int64(len(f.mmap))
+// Match holds one caller-owned interval in input orientation.
+type Match struct {
+	Seq  []byte // Unwrapped bases.
+	Qual []byte // Corresponding ASCII scores, nil for FASTA.
+}
+
+// Matches yields every indexed occurrence of id in input order. Compact
+// indexes retain duplicates, text indexes retain only the first record.
+// Coordinates follow SubSeqWithQual and apply independently to each record.
+// An absent ID yields nothing. A read error ends iteration after yielding
+// the error. Finish iterating before closing the reader.
+func (f *Faidx) Matches(id string, start, end int) iter.Seq2[Match, error] {
+	return f.matches(id, start, end, true, true)
+}
+
+// read preserves the first-match behavior of the single-record methods.
+func (f *Faidx) read(id string, start, end int, unwrap, withQual bool) ([]byte, []byte, error) {
+	for m, err := range f.matches(id, start, end, unwrap, withQual) {
+		return m.Seq, m.Qual, err
+	}
+	return nil, nil, ErrSeqNotExists
+}
+
+// matches verifies original IDs before slicing any hash candidates.
+func (f *Faidx) matches(id string, start, end int, unwrap, withQual bool) iter.Seq2[Match, error] {
+	return func(yield func(Match, error) bool) {
+		if f.source.Reader == nil {
+			yield(Match{}, os.ErrClosed)
+			return
 		}
-		return f.mmap[pstart:pend], nil
-	}
-
-	data := make([]byte, pend-pstart)
-	n, err := f.reader.ReadAt(data, pstart)
-	if err != nil {
-		if err == io.EOF { // for truncated file
-			return data[0:n], nil
+		if !f.IsCompact() {
+			r, ok := f.Entry(id)
+			if !ok {
+				return
+			}
+			if r.Length < 0 || f.IsFastq() && !r.validFastq() {
+				yield(Match{}, fmt.Errorf("invalid index record for %q", id))
+				return
+			}
+			b, q, err := f.readSpan(r, nil, start, end, unwrap, withQual)
+			yield(Match{b, q}, err)
+			return
 		}
-		return nil, err
+		for data, err := range f.source.candidates(idHash(id)) {
+			if err != nil {
+				yield(Match{}, err)
+				return
+			}
+			var m Match
+			if f.IsFastq() {
+				var r Entry
+				r, err = compactFastq(data)
+				if err == nil {
+					if r.Name != id {
+						continue
+					}
+					m.Seq, m.Qual, err = f.readSpan(r, data, start, end, unwrap, withQual)
+				}
+			} else {
+				head, body, _ := bytes.Cut(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), []byte{'\n'})
+				if len(head) == 0 || head[0] != '>' {
+					yield(Match{}, errors.New("invalid indexed FASTA record"))
+					return
+				}
+				if string(parseHeadID(nil, head[1:])) != id {
+					continue
+				}
+				m.Seq, err = compactSeq(body, start, end, unwrap)
+			}
+			if !yield(m, err) || err != nil {
+				return
+			}
+		}
 	}
-	return data, nil
 }
 
-// Seq returns sequence of chr
-func (f *Faidx) Seq(chr string) ([]byte, error) {
-	sequence, err := f.SeqNotCleaned(chr)
-	if err != nil {
-		return nil, err
+// readSpan uses text offsets or offsets relative to a decoded FASTQ record.
+func (f *Faidx) readSpan(r Entry, data []byte, start, end int, unwrap, withQual bool) (bases, qual []byte, err error) {
+	id := r.Name
+	start, end, ok := SubLocation(r.Length, start, end)
+	if !ok || end < start {
+		if withQual && f.IsFastq() {
+			return []byte{}, []byte{}, nil
+		}
+		return nil, nil, nil
 	}
-	return cleanSeq(sequence), nil
+	withQual = withQual && f.IsFastq()
+	if data == nil {
+		// Reject invalid geometry before multiplying byte offsets or allocating.
+		if r.BasesPerLine <= 0 || r.BytesPerLine < r.BasesPerLine || r.Start < 0 || r.Start >= f.source.Limit ||
+			int64((end-1)/r.BasesPerLine) > (f.source.Limit-r.Start-1)/int64(r.BytesPerLine) {
+			return nil, nil, fmt.Errorf("invalid index for %q", id)
+		}
+	}
+	first, last := r.position(start-1), r.position(end-1)
+	if data != nil {
+		stop := r.Start + last + 1
+		bases = data[r.Start+first : stop : stop]
+		if withQual {
+			stop = r.QualStart + last + 1
+			qual = data[r.QualStart+first : stop : stop]
+		}
+	} else {
+		if last < first || last >= f.source.Limit-r.Start || last-first >= math.MaxInt ||
+			withQual && (last >= f.source.Limit-r.QualStart || last-first >= math.MaxInt/2) {
+			return nil, nil, fmt.Errorf("read %q: %w", id, io.ErrUnexpectedEOF)
+		}
+		size := int(last-first) + 1
+		extra := 0
+		if !unwrap && !f.IsFastq() && end%r.BasesPerLine == 0 {
+			extra = r.BytesPerLine - r.BasesPerLine
+			// The last complete line may have a different terminator.
+			if end == r.Length && extra > 0 && extra <= 2 {
+				extra = 2
+			}
+			if extra > 2 || size > math.MaxInt-extra {
+				return nil, nil, fmt.Errorf("invalid FASTA line width for %s", id)
+			}
+		}
+		if withQual {
+			buf := make([]byte, 2*size)
+			bases, qual = buf[:size:size], buf[size:]
+		} else {
+			bases = make([]byte, size+extra)
+		}
+		n, err := f.source.Reader.ReadAt(bases, r.Start+first)
+		if err != nil && !(err == io.EOF && n >= size) {
+			return nil, nil, err
+		}
+		bases = bases[:n]
+		if extra > 0 && end == r.Length {
+			// Keep only the current line ending, never the next header.
+			if size < n && bases[size] == '\r' {
+				size++
+			}
+			if size < n && bases[size] == '\n' {
+				size++
+			}
+			bases = bases[:size:size]
+		}
+		if withQual {
+			if _, err = f.source.Reader.ReadAt(qual, r.QualStart+first); err != nil {
+				return nil, nil, fmt.Errorf("read qualities %q: %w", id, err)
+			}
+		}
+	}
+	if unwrap {
+		bases, qual = cleanSeq(bases), cleanSeq(qual)
+		if len(bases) != end-start+1 || withQual && len(qual) != len(bases) {
+			return nil, nil, fmt.Errorf("index does not match the file for %q", id)
+		}
+	}
+	return bases, qual, nil
 }
 
-// SeqNotCleaned returns sequences without cleaning "\r", and "\n"
-func (f *Faidx) SeqNotCleaned(chr string) ([]byte, error) {
-	sequence, err := f.SubSeqNotCleaned(chr, 1, -1)
-	if err != nil {
-		return nil, err
-	}
-	return sequence, nil
+// position converts a zero-based base position to a relative byte offset.
+func (r Entry) position(pos int) int64 {
+	return int64(pos) + int64(pos/r.BasesPerLine)*int64(r.BytesPerLine-r.BasesPerLine)
 }
 
-// Base returns base in position pos. pos is 1 based
+// cleanSeq removes internal line breaks in place.
+func cleanSeq(data []byte) []byte {
+	return stripByte(stripByte(data, '\n'), '\r')
+}
+
+// stripByte copies runs between delimiters and avoids writes on unwrapped input.
+func stripByte(data []byte, delim byte) []byte {
+	i := bytes.IndexByte(data, delim)
+	if i < 0 {
+		return data
+	}
+	out := data[:i]
+	for rest := data[i+1:]; ; {
+		n := bytes.IndexByte(rest, delim)
+		if n < 0 {
+			return append(out, rest...)
+		}
+		out = append(out, rest[:n]...)
+		rest = rest[n+1:]
+	}
+}
+
+// compactSeq clips a FASTA body with potentially irregular line wrapping.
+func compactSeq(seq []byte, start, end int, clean bool) ([]byte, error) {
+	if clean {
+		seq = cleanSeq(seq)
+	}
+	n := len(seq)
+	if !clean {
+		n -= bytes.Count(seq, []byte{'\n'}) + bytes.Count(seq, []byte{'\r'})
+	}
+	start, end, ok := SubLocation(n, start, end)
+	if !ok || end < start {
+		return nil, nil
+	}
+	if clean {
+		return seq[start-1 : end], nil
+	}
+	first, pos := 0, 0
+	for i, c := range seq {
+		if c == '\n' || c == '\r' {
+			continue
+		}
+		pos++
+		if pos == start {
+			first = i
+		}
+		if pos == end {
+			return seq[first : i+1], nil
+		}
+	}
+	return nil, errors.New("invalid FASTA record length")
+}
+
+// Seq retrieves the entire unwrapped sequence.
+func (f *Faidx) Seq(chr string) ([]byte, error) { return f.SubSeq(chr, 1, -1) }
+
+// SeqNotCleaned preserves internal line endings.
+func (f *Faidx) SeqNotCleaned(chr string) ([]byte, error) { return f.SubSeqNotCleaned(chr, 1, -1) }
+
+// Base returns a single base at a 1-based position. Negative positions count from the end.
 func (f *Faidx) Base(chr string, pos int) (byte, error) {
+	if pos == 0 {
+		return ' ', ErrPositionOutOfRange
+	}
 	sequence, err := f.SubSeqNotCleaned(chr, pos, pos)
 	if err != nil {
 		return ' ', err
@@ -159,23 +333,8 @@ func (f *Faidx) Base(chr string, pos int) (byte, error) {
 	return sequence[0], nil
 }
 
-// Close the readers
-func (f *Faidx) Close() error {
-	var errs []error
-	if f.mmap != nil {
-		if err := f.mmap.Unmap(); err != nil {
-			errs = append(errs, err)
-		}
-		f.mmap = nil
-	}
-	if f.reader != nil {
-		if err := f.reader.Close(); err != nil {
-			errs = append(errs, err)
-		}
-		f.reader = nil
-	}
-	return errors.Join(errs...)
-}
+// Close releases all backing resources and is safe to call repeatedly.
+func (f *Faidx) Close() error { return f.source.Close() }
 
 /*
 SubLocation is my sublocation strategy,
@@ -208,7 +367,7 @@ func SubLocation(length, start, end int) (int, int, bool) {
 				return start, end, false
 			}
 
-			if -start > length {
+			if start < -length {
 				return start, end, false
 			}
 			start = length + start + 1
@@ -232,16 +391,4 @@ func SubLocation(length, start, end int) (int, int, bool) {
 		return start - 1, end, false
 	}
 	return start, end, true
-}
-
-func cleanSeq(slice []byte) []byte {
-	newSlice := make([]byte, 0, len(slice))
-	for _, b := range slice {
-		switch b {
-		case '\r', '\n':
-		default:
-			newSlice = append(newSlice, b)
-		}
-	}
-	return newSlice
 }

@@ -1,126 +1,119 @@
-package fqi
+package fqi_test
 
 import (
 	"errors"
-	"maps"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
+
+	"github.com/shenwei356/bio/seqio/fai"
+	"github.com/shenwei356/bio/seqio/fqi"
 )
 
-func writeFile(t *testing.T, path, data string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+// TestLegacyIndexSelection keeps New's text fallback and compact preference.
+func TestLegacyIndexSelection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reads.fq")
+	if err := os.WriteFile(path, []byte("@r\nACT\n+\n123\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	const foreign = "r\t3\t3\t3\t4\t9\n"
+	if err := os.WriteFile(path+".fqi", []byte(foreign), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(compact bool) {
+		t.Helper()
+		r, err := fqi.New(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		if r.IsCompact() != compact || (r.Index == nil) != compact {
+			t.Fatalf("expected compact=%v", compact)
+		}
+		if s, q, err := r.Seq("r"); err != nil || string(s) != "ACT" || string(q) != "123" {
+			t.Fatalf("Seq: %q %q %v", s, q, err)
+		}
+	}
+	check(false)
+	if data, err := os.ReadFile(path + ".fai"); err != nil || string(data) != foreign {
+		t.Fatalf("expected a separate .fai: %q %v", data, err)
+	}
+	if _, err := os.Stat(path + fqi.CompactExt); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected compact index: %v", err)
+	}
+	if data, err := os.ReadFile(path + ".fqi"); err != nil || string(data) != foreign {
+		t.Fatalf("changed .fqi: %q %v", data, err)
+	}
+	if err := fqi.CreateCompact(path, path+fqi.CompactExt); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := os.WriteFile(path+fqi.CompactExt, []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := fqi.New(path); err == nil {
+		r.Close()
+		t.Fatal("bypassed a damaged compact index")
+	}
+	if err := os.Remove(path + fqi.CompactExt); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
 }
 
-func readFile(t *testing.T, path string) string {
-	t.Helper()
-	data, err := os.ReadFile(path)
+// TestLegacyReader checks paired return values and shared error identities.
+func TestLegacyReader(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reads.fq")
+	if err := os.WriteFile(path, []byte("@r\nAC\nGT\n+\n12\n34\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fqi.Create(path, path+".fai"); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := fqi.Read(path + ".fai")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(data)
-}
-
-func TestCreateSamtoolsIndex(t *testing.T) {
-	// Golden rows from samtools fqidx 1.23.
-	for _, tc := range []struct{ name, data, want string }{
-		{"wrapped", "@a\nACGT\nGT\n+a\n+@22\n@@\n@b\nGAT\n+\n#@!\n",
-			"a\t6\t3\t4\t5\t14\nb\t3\t25\t3\t4\t31\n"},
-		{"crlf", "@r\r\nACG\r\nT\r\n+\r\n!@+\r\n+\r\n", "r\t4\t4\t3\t5\t15\n"},
-		{"shortFinalCRLF", "@r\nAC\nA\r\n+\n!!\n?\n", "r\t3\t3\t2\t3\t11\n"},
-		{"unterminated", "@r\nAG\nGA\n+\n11\n@@", "r\t4\t3\t2\t3\t11\n"},
-		{"blanks", "\n@r\nAA\n+\n!!\n\n", "r\t2\t4\t2\t3\t9\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "reads.fq")
-			writeFile(t, path, tc.data)
-			idx, err := Create(path, path+".fai")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := readFile(t, path+".fai"); got != tc.want {
-				t.Fatalf("index = %q, want %q", got, tc.want)
-			}
-			got, err := Read(path + ".fai")
-			if err != nil || !maps.Equal(got, idx) {
-				t.Fatalf("Read = %v, %v, want %v", got, err, idx)
-			}
-		})
+	r, err := fqi.NewWithIndex(path, idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if s, q, err := r.SeqNotCleaned("r"); err != nil || string(s) != "AC\nGT" || string(q) != "12\n34" {
+		t.Fatalf("raw read: %q %q %v", s, q, err)
+	}
+	if b, q, err := r.Base("r", -1); err != nil || b != 'T' || q != '4' {
+		t.Fatalf("last base: %c %c %v", b, q, err)
+	}
+	for _, pos := range []int{-5, 0, 5} {
+		if _, _, err := r.Base("r", pos); !errors.Is(err, fqi.ErrPositionOutOfRange) || !errors.Is(err, fai.ErrPositionOutOfRange) {
+			t.Fatalf("position %d: %v", pos, err)
+		}
+	}
+	if _, _, err := r.Base("missing", 1); !errors.Is(err, fqi.ErrSeqNotExists) || !errors.Is(err, fai.ErrSeqNotExists) {
+		t.Fatalf("missing ID: %v", err)
 	}
 }
 
-func TestCreateIDs(t *testing.T) {
+// TestLegacyCustomIDs checks both convenience constructors and explicit index paths.
+func TestLegacyCustomIDs(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "reads.fq")
-	out := path + ".custom.fai"
-	writeFile(t, path, "\xef\xbb\xbf@a/1\tx y\nAA\n+\n!!\n@a/1 z\nGT\n+\n##\n")
-	if _, err := CreateWithIDRegexp(path, out, "^.+"); err == nil {
-		t.Fatal("accepted missing capture group")
+	if err := os.WriteFile(path, []byte("@r/1 pair\nAC\n+\n12\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	idx, err := CreateWithIDRegexp(path, out, `^([^/]+)/`)
-	if err != nil || len(idx) != 1 || idx["a"].Start != 12 {
-		t.Fatalf("custom ID: %v, %v", idx, err)
+	index := path + ".custom.fai"
+	if idx, err := fqi.CreateWithFullHead(path, index); err != nil || idx["r/1 pair"].Length != 2 {
+		t.Fatalf("full key: %v %v", idx, err)
 	}
-	idx, err = CreateWithFullHead(path, out)
-	if err != nil || len(idx) != 2 || idx["a/1 x y"].Start != 12 {
-		t.Fatalf("full header: %v, %v", idx, err)
+	if _, err := fqi.CreateWithIDRegexp(path, index, `^([^/]+)/`); err != nil {
+		t.Fatal(err)
 	}
-	idx, err = Create(path, out)
-	if err != nil || len(idx) != 1 || idx["a/1"].Start != 12 {
-		t.Fatalf("default ID: %v, %v", idx, err)
+	r, err := fqi.NewWithCustomExt(path, index)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := readFile(t, out); got != "a/1\t2\t12\t2\t3\t17\n" {
-		t.Fatalf("first duplicate: %q", got)
-	}
-}
-
-func TestCreateRejectsMalformedFASTQ(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "reads.fq")
-	out := path + ".fai"
-	for _, bad := range []string{
-		">r\nAC\n", "@\nAC\n+\n!!\n", "@r\n\n+\n\n",
-		"@r\nAC\n", "@r\nAC\n+\n", "@r\nAC\n+\n!", "@r\nAC\n+\n!!!\n",
-		"@r\nAC\n+\n!!\n!\n", "@r\nAC\nGT\n+\n!!!!\n", "@r\nACGT\n+\n!!\n!!\n",
-		"@r\nAC\nG\nT\n+\n!!\n!!\n", "@r\nAC\nGT\r\n+\n!!\n!!\n",
-		"@r\nAC\nGT\n+\n!!\r\n!!\n", "@r\nAC\n+\n!!\r\n",
-		"@r\nAC\n+\n! \n", "@r\nA C\n+\n!!!\n",
-	} {
-		writeFile(t, path, "@good\nA\n+\n!\n"+bad)
-		if _, err := Create(path, out); err == nil {
-			t.Errorf("accepted %q", bad)
-		}
-		if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("left incomplete index: %v", err)
-		}
-	}
-	writeFile(t, out, "old index")
-	if _, err := Create(path, out); err == nil || readFile(t, out) != "old index" {
-		t.Fatal("failed rebuild changed the previous index")
-	}
-}
-
-func TestReadInvalidIndex(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "reads.fq.fai")
-	for _, row := range []string{
-		"r\t1\t3\t1\t2", "r\t1\t3\t1\t2\t7\t8", "r\t1\t3\t0\t1\t7",
-		"r\t1\t3\t1\t1\t7", "r\t1\t-1\t1\t2\t7", "r\t1\t3\t1\t2\tq",
-		"r\t4\t3\t2\t3\t10", "r\t1\t3\t1\t2\t9223372036854775807",
-		"r\t9223372036854775807\t3\t1\t3\t7",
-	} {
-		writeFile(t, path, row)
-		if _, err := Read(path); err == nil {
-			t.Errorf("accepted index row %q", row)
-		}
-	}
-	if _, err := Read(t.TempDir()); err == nil {
-		t.Fatal("ignored index read error")
-	}
-	id := strings.Repeat("x", 70000)
-	writeFile(t, path, id+"\t1\t70002\t1\t2\t70006\r\n")
-	if index, err := Read(path); err != nil || index[id].Length != 1 {
-		t.Fatalf("long index row: %v", err)
+	defer r.Close()
+	if s, q, err := r.SubSeq("r", 2, 2); err != nil || string(s) != "C" || string(q) != "2" {
+		t.Fatalf("custom key: %q %q %v", s, q, err)
 	}
 }

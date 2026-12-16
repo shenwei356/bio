@@ -5,8 +5,11 @@
 
 
 
-For random access by sequence ID or region, see [fai](seqio/fai) for FASTA
-and [fqi](seqio/fqi) for plain or BGZF-compressed FASTQ.
+For random access by ID or region in plain or BGZF-compressed FASTA and FASTQ,
+see [fai](seqio/fai). To retrieve [all records with the same ID](seqio/fai#duplicate-ids)
+in input order, use `Faidx.Matches` with a compact `.fai.bin` index. Text
+indexes keep the first record per key. The legacy [fqi](seqio/fqi) wrapper
+is deprecated.
 
 ## Install
 

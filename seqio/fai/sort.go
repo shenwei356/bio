@@ -1,4 +1,4 @@
-package fqi
+package fai
 
 import (
 	"bufio"
@@ -11,7 +11,7 @@ import (
 	"slices"
 )
 
-// rowSorter stores only fixed-width keys and positions, never the FASTQ IDs.
+// rowSorter stores only fixed-width keys and positions, never the IDs.
 // Large inputs share one temporary file for all sorted runs.
 type rowSorter struct {
 	dir   string // same directory as the staged index
@@ -22,10 +22,10 @@ type rowSorter struct {
 	runs  runHeap
 }
 
-// add receives a validated FASTQ record and its original location.
-func (s *rowSorter) add(r Record, pos uint64, length int64) error {
+// add receives a validated record and its original location.
+func (s *rowSorter) add(id string, pos uint64, length int64) error {
 	if length > math.MaxUint32 {
-		return fmt.Errorf("record %q exceeds the .fqi limit of %d bytes", r.Name, uint64(math.MaxUint32))
+		return fmt.Errorf("record %q exceeds the compact index limit of %d bytes", id, uint64(math.MaxUint32))
 	}
 	if len(s.rows) == s.limit {
 		if err := s.spill(); err != nil {
@@ -36,7 +36,7 @@ func (s *rowSorter) add(r Record, pos uint64, length int64) error {
 	if len(s.rows) == 1<<16 && cap(s.rows) < s.limit {
 		s.rows = slices.Grow(s.rows, s.limit-len(s.rows))
 	}
-	s.rows = append(s.rows, compactRow{idHash(r.Name), pos, uint32(length)})
+	s.rows = append(s.rows, compactRow{idHash(id), pos, uint32(length)})
 	s.count++
 	return nil
 }
@@ -52,7 +52,7 @@ func compareRows(a, b compactRow) int {
 // spill writes a sorted run and uses a bounded section for its merge cursor.
 func (s *rowSorter) spill() error {
 	if s.tmp == nil {
-		tmp, err := os.CreateTemp(s.dir, ".fqi-runs-*")
+		tmp, err := os.CreateTemp(s.dir, ".fastidx-runs-*")
 		if err != nil {
 			return err
 		}
