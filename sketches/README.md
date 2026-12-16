@@ -16,26 +16,28 @@ Related projects:
 
 ## Benchmark
 
-CPU: AMD Ryzen 7 2700X Eight-Core Processor, 3.7 GHz
+Each operation processes the same 1,024-base DNA sequence (seed 11).
+The protein benchmarks include translation. The table reports medians from
+five runs after one warm-up on an AMD Ryzen 7 PRO 6850U with Go 1.27.5
+(linux/amd64, bio `85a3047`). The time range spans the fastest and slowest runs.
 
-    $ go test . -bench=Bench* -benchmem \
-        | grep Bench \
-        | perl -pe 's/\s\s+/\t/g' \
-        | csvtk cut -Ht -f 1,3-5 \
-        | csvtk add-header -t -n test,time,memory,allocs \
-        | csvtk pretty -t -r
- 
-                                          test           time     memory        allocs
-    ------------------------------------------   ------------   --------   -----------
-              BenchmarkKmerIterator/1.00_KB-16    11445 ns/op     0 B/op   0 allocs/op
-              BenchmarkHashIterator/1.00_KB-16     7974 ns/op    24 B/op   1 allocs/op
-           BenchmarkSimHashIterator/1.00_KB-16    79477 ns/op    48 B/op   1 allocs/op           
-           BenchmarkProteinIterator/1.00_KB-16    17852 ns/op   432 B/op   2 allocs/op
-    
-           BenchmarkMinimizerSketch/1.00_KB-16    56071 ns/op    48 B/op   2 allocs/op
-             BenchmarkSyncmerSketch/1.00_KB-16   101310 ns/op   977 B/op   7 allocs/op
-    BenchmarkProteinMinimizerSketch/1.00_KB-16    29914 ns/op   736 B/op   5 allocs/op
+| Benchmark | Median ns/op | Range (ns/op) | B/op | Allocs/op |
+|---|---:|---:|---:|---:|
+| `KmerIterator` | 4,908 | 4,852–5,426 | 0 | 0 |
+| `HashIterator` | 6,165 | 5,957–6,419 | 24 | 1 |
+| `SimHashIterator` | 49,712 | 48,704–53,385 | 48 | 1 |
+| `ProteinIterator` | 9,553 | 9,410–10,489 | 432 | 2 |
+| `MinimizerSketch` | 30,064 | 29,156–31,807 | 104 | 4 |
+| `SyncmerSketch` | 56,049 | 54,376–60,803 | 200 | 6 |
+| `ProteinMinimizerSketch` | 14,388 | 14,109–15,118 | 512 | 5 |
 
+Run from the repository root and discard the first round.
+
+```sh
+for round in 0 1 2 3 4 5; do
+    GOMAXPROCS=16 go test -p 1 -run '^$' -bench . -benchmem -benchtime=500ms -count=1 ./sketches
+done
+```
 
 ## History
 
