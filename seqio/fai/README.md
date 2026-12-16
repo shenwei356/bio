@@ -28,15 +28,24 @@ The default index depends on the format, even if the other layout exists.
 | `path+".fai.bin"` | FASTQ | Search on disk, verify ID and read the whole record | Virtual offsets, no `.gzi` |
 
 - Text indexes have five columns for FASTA and a sixth column for the
-  FASTQ quality offset. The reader rebuilds a missing `.gzi`. `Entry(id)`
-  and `Entries()` access metadata for either format. Only the corresponding
+  FASTQ quality offset. The reader rebuilds a missing `.gzi`. A broken
+  `.gzi` symlink returns an error and stays in place.
+  `Entry(id)` and `Entries()` access metadata for either format. Only the corresponding
   map (`Index` or `FastqIndex`) is allocated. Compact readers keep neither map.
 - `SubSeq` reads bases only. `SubSeqWithQual` returns matching ASCII quality
   scores for FASTQ and nil qualities for FASTA. Both use 1-based inclusive
   positions. Negative positions count from the end. `Base(id, 0)` returns
   `ErrPositionOutOfRange`. Unknown IDs return
-  `ErrSeqNotExists`. FASTQ reads must be nonempty and wrap bases and
+  `ErrSeqNotExists`. For a known ID, an empty interval returns a non-nil
+  empty sequence. FASTQ reads must be nonempty and wrap bases and
   qualities at the same width. The last line may be shorter.
+- `WriteRecord(w, id, width)` and `WriteSubSeq(w, id, start, end, width)`
+  write the first matching record with `id` as the header. Use
+  `WriteSubSeqAs(w, id, header, start, end, width)` to label a region.
+  Use a buffered writer and check both write and flush errors. Width zero
+  disables wrapping. FASTQ bases and quality scores use the same width.
+  With text indexes, intervals over 1,048,576 bases use a 256 KiB buffer
+  shared by the two fields. Compact lookups still decode the entire record.
 - The default key is the first word. See [duplicate IDs](#duplicate-ids).
   For custom keys, specify a separate text index path and `Options.IDRegexp`
   with a capture group. Reuse the same settings for every open.

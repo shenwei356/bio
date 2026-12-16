@@ -83,19 +83,32 @@ func wrap(r *fai.Faidx, err error) (*Fqidx, error) {
 }
 
 // IsCompact reports whether the reader uses a binary index.
-func (f *Fqidx) IsCompact() bool { return f.reader.IsCompact() }
+func (f *Fqidx) IsCompact() bool { return f.reader != nil && f.reader.IsCompact() }
 
 // Stream exposes uncompressed text for text indexes.
-func (f *Fqidx) Stream() *io.SectionReader { return f.reader.Stream() }
+func (f *Fqidx) Stream() *io.SectionReader {
+	if f.reader == nil {
+		return nil
+	}
+	return f.reader.Stream()
+}
 
 // SetCacheSize configures the BGZF cache in bytes.
-func (f *Fqidx) SetCacheSize(size int) error { return f.reader.SetCacheSize(size) }
+func (f *Fqidx) SetCacheSize(size int) error {
+	if f.reader == nil {
+		return os.ErrClosed
+	}
+	return f.reader.SetCacheSize(size)
+}
 
 // Seq retrieves a complete read and its quality scores.
 func (f *Fqidx) Seq(id string) ([]byte, []byte, error) { return f.SubSeq(id, 1, -1) }
 
 // SubSeq retrieves an inclusive interval and matching quality scores.
 func (f *Fqidx) SubSeq(id string, start, end int) ([]byte, []byte, error) {
+	if f.reader == nil {
+		return nil, nil, os.ErrClosed
+	}
 	return f.reader.SubSeqWithQual(id, start, end)
 }
 
@@ -106,6 +119,9 @@ func (f *Fqidx) SeqNotCleaned(id string) ([]byte, []byte, error) {
 
 // SubSeqNotCleaned preserves internal line breaks.
 func (f *Fqidx) SubSeqNotCleaned(id string, start, end int) ([]byte, []byte, error) {
+	if f.reader == nil {
+		return nil, nil, os.ErrClosed
+	}
 	return f.reader.SubSeqWithQualNotCleaned(id, start, end)
 }
 
@@ -125,4 +141,9 @@ func (f *Fqidx) Base(id string, pos int) (byte, byte, error) {
 }
 
 // Close releases the reader.
-func (f *Fqidx) Close() error { return f.reader.Close() }
+func (f *Fqidx) Close() error {
+	if f.reader == nil {
+		return nil
+	}
+	return f.reader.Close()
+}

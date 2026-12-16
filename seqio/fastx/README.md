@@ -6,6 +6,12 @@ This package reads and writes FASTA and FASTQ records. `NewDefaultReader`
 detects the format and guesses the alphabet from the first record. It uses the
 first space- or tab-delimited field of the header as the record ID.
 
+`record.FormatToWriter(out, width)` wraps bases and quality scores directly
+into the buffered output. The input record stays in memory. Use
+`WriteWrapped(w, data, width)` for a single field without a trailing newline.
+A nonpositive width disables wrapping. `record.Format(width)` returns the
+entire record as a byte slice and wraps only FASTA.
+
 ## Examples
 
 ### Reading and writing records

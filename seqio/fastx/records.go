@@ -3,9 +3,10 @@ package fastx
 import (
 	"bytes"
 	"fmt"
-	"sync"
+	"io"
 
 	"github.com/shenwei356/bio/seq"
+	"github.com/shenwei356/bio/seqio/internal/linewrap"
 	"github.com/shenwei356/xopen"
 )
 
@@ -77,140 +78,58 @@ func NewRecordWithQualWithoutValidation(t *seq.Alphabet, id, name, desc, s, q []
 // ForcelyOutputFastq means outputing record as fastq even if it has no quality (zero-length fastq)
 var ForcelyOutputFastq bool
 
-// Format returns formated (wrapped with fixed length of) sequence record
+// Format returns a complete record. Historically only FASTA is wrapped here.
 func (record *Record) Format(width int) []byte {
 	var buf bytes.Buffer
-
+	// Reserve the result once, even when writing many short lines.
+	n := len(record.Seq.Seq)
+	size := len(record.Name) + n + 3 // marker and two newlines
 	if len(record.Seq.Qual) > 0 || ForcelyOutputFastq {
-		buf.Write(_mark_fastq)
-		buf.Write(record.Name)
-		buf.Write(_mark_newline)
-
-		buf.Write(record.Seq.Seq)
-		buf.Write(_mark_newline_plus_newline)
-
-		buf.Write(record.Seq.Qual)
-		buf.Write(_mark_newline)
-
-		return buf.Bytes()
+		size += 3 + len(record.Seq.Qual)
+		width = 0
+	} else if width > 0 && n > 0 {
+		size += (n - 1) / width
 	}
-
-	buf.Write(_mark_fasta)
-	buf.Write(record.Name)
-	buf.Write(_mark_newline)
-
-	if width < 1 {
-		buf.Write(record.Seq.Seq)
-	} else {
-		var text []byte
-		buffer := poolBuffer.Get().(*bytes.Buffer)
-		text, buffer = wrapByteSlice(record.Seq.Seq, width, buffer)
-		buf.Write(text)
-		poolBuffer.Put(buffer)
-	}
-
-	buf.Write(_mark_newline)
-
+	buf.Grow(size)
+	record.formatTo(&buf, width)
 	return buf.Bytes()
 }
 
-// FormatToWriter formats and directly writes to writer
+// FormatToWriter writes a record directly, wrapping FASTQ bases and qualities
+// at the same width. Check the buffered writer for errors on Flush or Close.
 func (record *Record) FormatToWriter(outfh *xopen.Writer, width int) {
-	if len(record.Seq.Qual) > 0 || ForcelyOutputFastq {
-		outfh.Write(_mark_fastq)
-		outfh.Write(record.Name)
-		outfh.Write(_mark_newline)
-
-		if width < 1 {
-			outfh.Write(record.Seq.Seq)
-		} else {
-			var text []byte
-			buffer := poolBuffer.Get().(*bytes.Buffer)
-			text, buffer = wrapByteSlice(record.Seq.Seq, width, buffer)
-			outfh.Write(text)
-			poolBuffer.Put(buffer)
-		}
-
-		outfh.Write(_mark_newline_plus_newline)
-
-		if width < 1 {
-			outfh.Write(record.Seq.Qual)
-		} else {
-			var text []byte
-			buffer := poolBuffer.Get().(*bytes.Buffer)
-			text, buffer = wrapByteSlice(record.Seq.Qual, width, buffer)
-			outfh.Write(text)
-			poolBuffer.Put(buffer)
-		}
-
-		outfh.Write(_mark_newline)
-
-		return
-	}
-
-	outfh.Write(_mark_fasta)
-	outfh.Write(record.Name)
-	outfh.Write(_mark_newline)
-
-	if width < 1 {
-		outfh.Write(record.Seq.Seq)
-	} else {
-		var text []byte
-		buffer := poolBuffer.Get().(*bytes.Buffer)
-		text, buffer = wrapByteSlice(record.Seq.Seq, width, buffer)
-		outfh.Write(text)
-		poolBuffer.Put(buffer)
-	}
-
-	outfh.Write(_mark_newline)
+	record.formatTo(outfh.Writer, width)
 }
 
-// It's unsafe for concurrency
-// var buffer *bytes.Buffer
+// formatTo writes to a bytes.Buffer or a buffered writer with sticky errors.
+func (record *Record) formatTo(w io.Writer, width int) {
+	fastq := len(record.Seq.Qual) > 0 || ForcelyOutputFastq
+	if fastq {
+		w.Write(_mark_fastq)
+	} else {
+		w.Write(_mark_fasta)
+	}
+	w.Write(record.Name)
+	w.Write(_mark_newline)
+	WriteWrapped(w, record.Seq.Seq, width)
+	if fastq {
+		w.Write(_mark_newline_plus_newline)
+		WriteWrapped(w, record.Seq.Qual, width)
+	}
+	w.Write(_mark_newline)
+}
 
-var poolBuffer = &sync.Pool{New: func() interface{} {
-	return bytes.NewBuffer(make([]byte, 0, 1024))
-}}
+// WriteWrapped writes one sequence or quality string without a trailing newline.
+// A nonpositive width disables wrapping. Use a buffered writer for files.
+func WriteWrapped(w io.Writer, data []byte, width int) error {
+	if width <= 0 || len(data) <= width {
+		return linewrap.Write(w, data)
+	}
+	field := linewrap.Field{Width: width}
+	return field.Append(w, data)
+}
 
 var _mark_fasta = []byte{'>'}
 var _mark_fastq = []byte{'@'}
 var _mark_newline_plus_newline = []byte{'\n', '+', '\n'}
 var _mark_newline = []byte{'\n'}
-
-func wrapByteSlice(s []byte, width int, buffer *bytes.Buffer) ([]byte, *bytes.Buffer) {
-	if width < 1 {
-		return s, buffer
-	}
-	l := len(s)
-	if l == 0 {
-		return s, buffer
-	}
-
-	var lines int
-	if l%width == 0 {
-		lines = l/width - 1
-	} else {
-		lines = int(l / width)
-	}
-
-	if buffer == nil {
-		buffer = bytes.NewBuffer(make([]byte, 0, l+lines))
-	} else {
-		buffer.Reset()
-	}
-
-	var start, end int
-	for i := 0; i <= lines; i++ {
-		start = i * width
-		end = (i + 1) * width
-		if end > l {
-			end = l
-		}
-
-		buffer.Write(s[start:end])
-		if i < lines {
-			buffer.Write(_mark_newline)
-		}
-	}
-	return buffer.Bytes(), buffer
-}

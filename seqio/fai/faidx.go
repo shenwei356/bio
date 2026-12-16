@@ -57,19 +57,24 @@ func (f *Faidx) Entries() iter.Seq2[string, Entry] {
 }
 
 // IsCompact reports whether lookups use the binary index.
-func (f *Faidx) IsCompact() bool { return f.source.IsCompact() }
+func (f *Faidx) IsCompact() bool { return f.source != nil && f.source.IsCompact() }
 
 // Stream returns a seekable view of the uncompressed text for a text index.
 // Size is an upper bound for BGZF. Compact and closed readers return nil.
 func (f *Faidx) Stream() *io.SectionReader {
-	if f.source.Reader == nil || f.IsCompact() {
+	if f.source == nil || f.source.Reader == nil || f.IsCompact() {
 		return nil
 	}
 	return io.NewSectionReader(f.source.Reader, 0, f.source.Limit)
 }
 
 // SetCacheSize configures decoded BGZF cache bytes before queries. Zero disables it.
-func (f *Faidx) SetCacheSize(bytes int) error { return f.source.SetCacheSize(bytes) }
+func (f *Faidx) SetCacheSize(bytes int) error {
+	if f.source == nil || f.source.Reader == nil {
+		return os.ErrClosed
+	}
+	return f.source.SetCacheSize(bytes)
+}
 
 // ErrPositionOutOfRange means that a requested base is outside the sequence.
 var ErrPositionOutOfRange = errors.New("position out of range")
@@ -121,20 +126,35 @@ func (f *Faidx) read(id string, start, end int, unwrap, withQual bool) ([]byte, 
 	return nil, nil, ErrSeqNotExists
 }
 
+// textEntry validates the row before either reading or streaming it.
+func (f *Faidx) textEntry(id string) (Entry, error) {
+	r, ok := f.Entry(id)
+	if !ok {
+		return Entry{}, ErrSeqNotExists
+	}
+	if r.Length < 0 || f.IsFastq() && !r.validFastq() {
+		return Entry{}, fmt.Errorf("invalid index record for %q", id)
+	}
+	return r, nil
+}
+
 // matches verifies original IDs before slicing any hash candidates.
 func (f *Faidx) matches(id string, start, end int, unwrap, withQual bool) iter.Seq2[Match, error] {
 	return func(yield func(Match, error) bool) {
+		// A zero-value legacy Faidx behaves like an empty index.
+		if f.source == nil {
+			return
+		}
 		if f.source.Reader == nil {
 			yield(Match{}, os.ErrClosed)
 			return
 		}
 		if !f.IsCompact() {
-			r, ok := f.Entry(id)
-			if !ok {
-				return
-			}
-			if r.Length < 0 || f.IsFastq() && !r.validFastq() {
-				yield(Match{}, fmt.Errorf("invalid index record for %q", id))
+			r, err := f.textEntry(id)
+			if err != nil {
+				if err != ErrSeqNotExists {
+					yield(Match{}, err)
+				}
 				return
 			}
 			b, q, err := f.readSpan(r, nil, start, end, unwrap, withQual)
@@ -182,18 +202,11 @@ func (f *Faidx) readSpan(r Entry, data []byte, start, end int, unwrap, withQual 
 		if withQual && f.IsFastq() {
 			return []byte{}, []byte{}, nil
 		}
-		return nil, nil, nil
+		return []byte{}, nil, nil
 	}
 	withQual = withQual && f.IsFastq()
-	if data == nil {
-		// Reject invalid geometry before multiplying byte offsets or allocating.
-		if r.BasesPerLine <= 0 || r.BytesPerLine < r.BasesPerLine || r.Start < 0 || r.Start >= f.source.Limit ||
-			int64((end-1)/r.BasesPerLine) > (f.source.Limit-r.Start-1)/int64(r.BytesPerLine) {
-			return nil, nil, fmt.Errorf("invalid index for %q", id)
-		}
-	}
-	first, last := r.position(start-1), r.position(end-1)
 	if data != nil {
+		first, last := r.position(start-1), r.position(end-1)
 		stop := r.Start + last + 1
 		bases = data[r.Start+first : stop : stop]
 		if withQual {
@@ -201,11 +214,14 @@ func (f *Faidx) readSpan(r Entry, data []byte, start, end int, unwrap, withQual 
 			qual = data[r.QualStart+first : stop : stop]
 		}
 	} else {
-		if last < first || last >= f.source.Limit-r.Start || last-first >= math.MaxInt ||
-			withQual && (last >= f.source.Limit-r.QualStart || last-first >= math.MaxInt/2) {
+		first, length, err := f.textSpan(r, start, end, withQual)
+		if err != nil {
+			return nil, nil, err
+		}
+		if length > math.MaxInt || withQual && length > math.MaxInt/2 {
 			return nil, nil, fmt.Errorf("read %q: %w", id, io.ErrUnexpectedEOF)
 		}
-		size := int(last-first) + 1
+		size := int(length)
 		extra := 0
 		if !unwrap && !f.IsFastq() && end%r.BasesPerLine == 0 {
 			extra = r.BytesPerLine - r.BasesPerLine
@@ -253,6 +269,21 @@ func (f *Faidx) readSpan(r Entry, data []byte, start, end int, unwrap, withQual 
 	return bases, qual, nil
 }
 
+// textSpan checks line geometry before multiplying offsets. The returned
+// relative offset and byte count include internal line breaks only.
+func (f *Faidx) textSpan(r Entry, start, end int, withQual bool) (int64, int64, error) {
+	limit := f.source.Limit
+	if r.BasesPerLine <= 0 || r.BytesPerLine < r.BasesPerLine || r.Start < 0 || r.Start >= limit ||
+		int64((end-1)/r.BasesPerLine) > (limit-r.Start-1)/int64(r.BytesPerLine) {
+		return 0, 0, fmt.Errorf("invalid index for %q", r.Name)
+	}
+	first, last := r.position(start-1), r.position(end-1)
+	if last < first || last >= limit-r.Start || withQual && last >= limit-r.QualStart {
+		return 0, 0, fmt.Errorf("read %q: %w", r.Name, io.ErrUnexpectedEOF)
+	}
+	return first, last - first + 1, nil
+}
+
 // position converts a zero-based base position to a relative byte offset.
 func (r Entry) position(pos int) int64 {
 	return int64(pos) + int64(pos/r.BasesPerLine)*int64(r.BytesPerLine-r.BasesPerLine)
@@ -291,7 +322,7 @@ func compactSeq(seq []byte, start, end int, clean bool) ([]byte, error) {
 	}
 	start, end, ok := SubLocation(n, start, end)
 	if !ok || end < start {
-		return nil, nil
+		return []byte{}, nil
 	}
 	if clean {
 		return seq[start-1 : end], nil

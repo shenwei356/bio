@@ -5,6 +5,9 @@
 - fai: use `Open` for plain or BGZF-compressed FASTA and FASTQ. FASTA defaults to `.fai` and FASTQ to `.fai.bin`. Use `SubSeqWithQual` for qualities.
 - fai: reduce memory allocations for compact queries. Use `Matches` with `.fai.bin` to retrieve duplicate IDs in input order. Text indexes keep the first record.
 - fai: reject irregular FASTA wrapping that would give incorrect text index offsets. Preserve final line endings in raw queries and reject position zero in `Base`.
+- fai: stream long records and regions from text indexes with `WriteRecord` and `WriteSubSeq`.
+- fai: preserve broken `.gzi` symlinks when opening text indexes.
+- fastx: reduce memory use when wrapping long records with `FormatToWriter`.
 - fqi: deprecated in favor of `fai`. Rebuild compact FASTQ indexes as `.fai.bin`. Existing `.fqi` files are ignored.
 
 ### v0.17.0 - 2026-12-15

@@ -144,3 +144,31 @@ func TestCreateRejectsAliasedGZI(t *testing.T) {
 		t.Fatal("failed to protect an existing block index")
 	}
 }
+
+// TestOpenPreservesGZILink distinguishes a missing index from a missing link target.
+func TestOpenPreservesGZILink(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reads.fq.gz")
+	gzi := writeBGZF(t, path, "@r\nAC\n+\n!!\n")
+	writeFile(t, path+".fai", "r\t2\t3\t2\t3\t8\n")
+	link, target := path+".gzi", path+".elsewhere"
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	opts := Options{IndexFile: path + ".fai"}
+	if f, err := Open(path, opts); err == nil {
+		f.Close()
+		t.Error("rebuilt a dangling .gzi link")
+	}
+	if dest, err := os.Readlink(link); err != nil || dest != target {
+		t.Fatalf("changed .gzi link: %q, %v", dest, err)
+	}
+	writeFile(t, target, gzi)
+	f, err := Open(path, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if s, err := f.Seq("r"); err != nil || string(s) != "AC" {
+		t.Fatalf("linked .gzi: %q, %v", s, err)
+	}
+}

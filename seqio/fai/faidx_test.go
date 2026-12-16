@@ -758,3 +758,37 @@ func BenchmarkWrappedFASTA(b *testing.B) {
 		}
 	}
 }
+
+// TestZeroFaidx checks the original empty-index behavior before opening a source.
+func TestZeroFaidx(t *testing.T) {
+	var f Faidx
+	if _, err := f.Seq("missing"); err != ErrSeqNotExists {
+		t.Fatalf("zero reader: %v", err)
+	}
+	if f.IsCompact() || f.Stream() != nil || f.Close() != nil {
+		t.Fatal("zero reader has a backing source")
+	}
+}
+
+// TestEmptyInterval checks that valid empty results stay distinct from missing IDs.
+func TestEmptyInterval(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "empty.fa")
+	writeFile(t, path, ">empty\n>x\nAC\n")
+	for _, ext := range []string{".fai", CompactExt} {
+		f, err := Open(path, Options{IndexFile: path + ext})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		for _, id := range []string{"empty", "x"} {
+			s, err := f.SubSeq(id, 3, -1)
+			if err != nil || s == nil || len(s) != 0 {
+				t.Errorf("%s %s: expected non-nil empty sequence, got %#v, %v", ext, id, s, err)
+			}
+			raw, err := f.SubSeqNotCleaned(id, 3, -1)
+			if err != nil || raw == nil || len(raw) != 0 {
+				t.Errorf("%s %s: expected non-nil empty raw sequence, got %#v, %v", ext, id, raw, err)
+			}
+		}
+	}
+}

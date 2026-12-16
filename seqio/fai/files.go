@@ -196,14 +196,19 @@ func writeGZI(path string, idx *bgzip.Index) error {
 
 // loadGZI also supports a pre-existing .fai with a missing .gzi.
 func loadGZI(f *os.File) (*bgzip.Index, error) {
-	sidecar, err := os.Open(f.Name() + ".gzi")
-	if errors.Is(err, os.ErrNotExist) {
+	path := f.Name() + ".gzi"
+	// Only rebuild an absent directory entry. Opening a dangling symlink
+	// also returns ENOENT, but rebuilding would replace the link itself.
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		idx, err := bgzip.BuildIndexWithThreads(f, runtime.GOMAXPROCS(0))
 		if err != nil {
 			return nil, err
 		}
 		return idx, writeGZI(f.Name(), idx)
+	} else if err != nil {
+		return nil, err
 	}
+	sidecar, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}

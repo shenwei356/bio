@@ -117,3 +117,17 @@ func TestLegacyCustomIDs(t *testing.T) {
 		t.Fatalf("custom key: %q %q %v", s, q, err)
 	}
 }
+
+// TestZeroFqidx preserves the legacy zero value's closed state.
+func TestZeroFqidx(t *testing.T) {
+	var f fqi.Fqidx
+	if _, _, err := f.Seq("x"); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("zero reader: %v", err)
+	}
+	if _, _, err := f.SeqNotCleaned("x"); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("zero reader (raw): %v", err)
+	}
+	if f.IsCompact() || f.Stream() != nil || f.Close() != nil {
+		t.Fatal("zero reader has a backing source")
+	}
+}
