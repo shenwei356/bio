@@ -1,5 +1,9 @@
 # Changelog
 
+### v0.18.1 - 2026-12-17
+
+- fai: create FASTA and FASTQ indexes with the same permissions as `os.Create`, respecting the process umask. Rebuilding never grants additional permissions.
+
 ### v0.18.0 - 2026-12-16
 
 - fai: use `Open` for plain or BGZF-compressed FASTA and FASTQ. FASTA defaults to `.fai` and FASTQ to `.fai.bin`. Use `SubSeqWithQual` for qualities.

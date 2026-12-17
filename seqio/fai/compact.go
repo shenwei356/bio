@@ -87,7 +87,7 @@ func createCompact(fileSeq, fileIndex string, format Format, limit int) error {
 	if err != nil {
 		return err
 	}
-	return writeIndex(fileIndex, 0600, func(out io.Writer) error {
+	return writeIndex(fileIndex, func(out io.Writer) error {
 		s := rowSorter{dir: indexDir(fileIndex), limit: limit}
 		defer s.close()
 		emit := func(r Entry, pos uint64, size int64) error { return s.add(r.Name, pos, size) }

@@ -1,7 +1,6 @@
 # fai
 
-[![GoDoc](https://godoc.org/github.com/shenwei356/bio?status.svg)](https://godoc.org/github.com/shenwei356/bio/seqio/fai)
-
+[Documentation](https://pkg.go.dev/github.com/shenwei356/bio/seqio/fai).
 
 Use `fai.Open` to retrieve records or intervals by ID from plain or BGZF-compressed
 FASTA and FASTQ. Recompress ordinary gzip with bgzip before indexing.
@@ -27,6 +26,9 @@ The default index depends on the format, even if the other layout exists.
 | `path+".fai"` | FASTA | Load names, read only requested spans | Uncompressed byte offsets plus `.gzi` |
 | `path+".fai.bin"` | FASTQ | Search on disk, verify ID and read the whole record | Virtual offsets, no `.gzi` |
 
+- New text, compact and `.gzi` indexes use `0666` subject to the process
+  umask, like `os.Create`. Rebuilding also respects the existing permissions.
+  Temporary sort files use `0600`.
 - Text indexes have five columns for FASTA and a sixth column for the
   FASTQ quality offset. The reader rebuilds a missing `.gzi`. A broken
   `.gzi` symlink returns an error and stays in place.

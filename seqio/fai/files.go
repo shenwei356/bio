@@ -130,7 +130,9 @@ func checkOutput(f *os.File, fileFai string, compressed bool) error {
 }
 
 // writeIndex keeps any existing index intact on parse, write or close errors.
-func writeIndex(path string, perm os.FileMode, write func(io.Writer) error) error {
+func writeIndex(path string, write func(io.Writer) error) error {
+	// Match os.Create for new indexes. The OS applies the caller's umask.
+	perm := os.FileMode(0666)
 	dir, _ := filepath.Split(path)
 	// Never grant broader permissions when replacing an existing index.
 	if old, err := os.Stat(path); err == nil {
@@ -188,7 +190,7 @@ func (w *blockWriter) Write(p []byte) (int, error) {
 
 // writeGZI publishes an HTSlib block index alongside the compressed input.
 func writeGZI(path string, idx *bgzip.Index) error {
-	return writeIndex(path+".gzi", 0600, func(w io.Writer) error {
+	return writeIndex(path+".gzi", func(w io.Writer) error {
 		_, err := idx.WriteTo(w)
 		return err
 	})

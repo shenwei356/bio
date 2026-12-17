@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -170,5 +171,63 @@ func TestOpenPreservesGZILink(t *testing.T) {
 	defer f.Close()
 	if s, err := f.Seq("r"); err != nil || string(s) != "AC" {
 		t.Fatalf("linked .gzi: %q, %v", s, err)
+	}
+}
+
+// TestIndexPermissions compares with os.Create without changing the process umask.
+func TestIndexPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix file permissions")
+	}
+	dir := t.TempDir()
+	mode := func(path string) os.FileMode {
+		t.Helper()
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Mode().Perm()
+	}
+	control, err := os.Create(filepath.Join(dir, "control"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := control.Close(); err != nil {
+		t.Fatal(err)
+	}
+	want := mode(control.Name())
+	for name, data := range map[string]string{"r.fa.gz": ">r\nAC\n", "r.fq.gz": "@r\nAC\n+\n12\n"} {
+		path := filepath.Join(dir, name)
+		writeBGZF(t, path, data)
+		for _, ext := range []string{".fai", CompactExt} {
+			index := path + ext
+			paths := []string{index}
+			if ext == ".fai" {
+				paths = append(paths, path+".gzi")
+			}
+			for _, rebuild := range []bool{false, true} {
+				expected := want
+				if rebuild {
+					expected &= 0600
+					for _, p := range paths {
+						if err := os.Chmod(p, 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				f, err := Open(path, Options{IndexFile: index, Rebuild: rebuild})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := f.Close(); err != nil {
+					t.Fatal(err)
+				}
+				for _, p := range paths {
+					if got := mode(p); got != expected {
+						t.Errorf("%s rebuild=%t: mode %04o, want %04o", filepath.Base(p), rebuild, got, expected)
+					}
+				}
+			}
+		}
 	}
 }

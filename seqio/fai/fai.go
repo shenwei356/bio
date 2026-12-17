@@ -251,12 +251,8 @@ func createText(fileSeq, path string, format Format, re *regexp.Regexp) (Index, 
 		return nil, nil, err
 	}
 	fa, fq := newMaps(format, 0)
-	perm := os.FileMode(0666)
-	if format == FASTQ {
-		perm = 0600
-	}
 	var skipped uint64
-	err = writeIndex(path, perm, func(w io.Writer) error {
+	err = writeIndex(path, func(w io.Writer) error {
 		out := bufio.NewWriterSize(w, faiReaderSize)
 		var blocks bgzip.Index
 		emit := func(r Entry, _ uint64, _ int64) error {
