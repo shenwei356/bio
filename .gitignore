@@ -27,3 +27,7 @@ _testmain.go
 .claude
 .codex
 *.out
+
+dataset_*
+
+.Rhistory

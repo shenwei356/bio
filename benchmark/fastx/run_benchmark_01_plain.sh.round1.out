@@ -8,8 +8,8 @@ read file once with cat
 == seqkit
 data: dataset_A.fa
 
-elapsed time: 2.535
-peak rss: 28332
+elapsed time: 2.546
+peak rss: 29696
 
 3eac76c3c6a1e6591f04ff7bd44bbb32  dataset_A.fa.seqkit.fx
 
@@ -17,8 +17,8 @@ peak rss: 28332
 == seqkit_t1
 data: dataset_A.fa
 
-elapsed time: 3.775
-peak rss: 31888
+elapsed time: 3.573
+peak rss: 32980
 
 3eac76c3c6a1e6591f04ff7bd44bbb32  dataset_A.fa.seqkit.fx
 
@@ -26,8 +26,8 @@ peak rss: 31888
 == seqtk
 data: dataset_A.fa
 
-elapsed time: 2.767
-peak rss: 7684
+elapsed time: 3.467
+peak rss: 10336
 
 3eac76c3c6a1e6591f04ff7bd44bbb32  dataset_A.fa.seqtk.fx
 read file once with cat
@@ -36,8 +36,8 @@ read file once with cat
 == seqkit
 data: dataset_B.fa
 
-elapsed time: 3.108
-peak rss: 1039000
+elapsed time: 4.980
+peak rss: 663988
 
 af9e765363ffe03aaaaa0a23509f7b32  dataset_B.fa.seqkit.fx
 
@@ -45,8 +45,8 @@ af9e765363ffe03aaaaa0a23509f7b32  dataset_B.fa.seqkit.fx
 == seqkit_t1
 data: dataset_B.fa
 
-elapsed time: 3.225
-peak rss: 1037696
+elapsed time: 5.091
+peak rss: 668964
 
 af9e765363ffe03aaaaa0a23509f7b32  dataset_B.fa.seqkit.fx
 
@@ -54,8 +54,8 @@ af9e765363ffe03aaaaa0a23509f7b32  dataset_B.fa.seqkit.fx
 == seqtk
 data: dataset_B.fa
 
-elapsed time: 3.106
-peak rss: 244940
+elapsed time: 4.627
+peak rss: 245868
 
 af9e765363ffe03aaaaa0a23509f7b32  dataset_B.fa.seqtk.fx
 read file once with cat
@@ -64,8 +64,8 @@ read file once with cat
 == seqkit
 data: dataset_C.fq
 
-elapsed time: 3.216
-peak rss: 24560
+elapsed time: 2.891
+peak rss: 25220
 
 f01c87fd0f852d6ec378fab0d58952ad  dataset_C.fq.seqkit.fx
 
@@ -73,8 +73,8 @@ f01c87fd0f852d6ec378fab0d58952ad  dataset_C.fq.seqkit.fx
 == seqkit_t1
 data: dataset_C.fq
 
-elapsed time: 3.795
-peak rss: 14192
+elapsed time: 3.914
+peak rss: 23096
 
 f01c87fd0f852d6ec378fab0d58952ad  dataset_C.fq.seqkit.fx
 
@@ -82,7 +82,7 @@ f01c87fd0f852d6ec378fab0d58952ad  dataset_C.fq.seqkit.fx
 == seqtk
 data: dataset_C.fq
 
-elapsed time: 4.152
-peak rss: 1028
+elapsed time: 4.833
+peak rss: 2684
 
 f01c87fd0f852d6ec378fab0d58952ad  dataset_C.fq.seqtk.fx

@@ -5,11 +5,11 @@
 ***bio/seqio/fastx has a high performance close to the famous C lib
 [`kseq.h`](https://github.com/attractivechaos/klib/blob/master/kseq.h).***
 
-To test the performance, three datasets and their gzip-compressed file are used:
+Each dataset was tested as plain text, gzip, and BGZF input.
 
-- dataset_A, bacteria genomes, 2.7G
-- dataset_B, human genome,     2.9G
-- dataset_C, Illumina reads,   2.2G
+- dataset_A, bacterial genomes, 2.7G
+- dataset_B, human genome, 2.9G
+- dataset_C, short reads (Illumina), 2.2G
 
 Summary by [`seqkit`](https://github.com/shenwei356/seqkit):
 
@@ -19,10 +19,10 @@ Summary by [`seqkit`](https://github.com/shenwei356/seqkit):
     dataset_C.fq   FASTQ        DNA       9,186,045       100            100           100
 
 [`seqtk`](https://github.com/lh3/seqtk/)
-(Version [1.3-r119-dirty](https://github.com/lh3/seqtk/commit/f6ea81cc30b9232e244dffa94187114275389132),
+(Version [1.5-r133](https://github.com/lh3/seqtk/releases/tag/v1.5),
 using `kseq.h`)
 and [`seqkit`](https://github.com/shenwei356/seqkit)
-(Version [v2.4.0](https://github.com/shenwei356/seqkit/releases/tag/v2.4.0),
+(Version [v2.15.0](https://github.com/shenwei356/seqkit/releases/tag/v2.15.0),
 using this package) were used to test.
 **Note** that `seqtk` does not support wrapped (fixed line width) ouputing, so `seqkit` uses
 `-w 0` to disable outputing wrapping.
@@ -31,11 +31,11 @@ and peak memory usage.
 
 [Commands](https://github.com/shenwei356/bio/blob/master/benchmark/)
 
-Tests were repeated 4 times and average time and memory usage were computed.
+Each point shows the mean elapsed time and mean peak memory over three runs.
+Both axes use linear scales.
+Colors identify datasets and shapes identify tools.
 
-Results:
-
-<img src="benchmark.tsv.png" alt="" width="700" align="center" />
+<img src="benchmark.tsv.png" alt="Elapsed time versus peak memory for plain text, gzip, and BGZF input" width="700" align="center" />
 
 Notes:
 
@@ -48,7 +48,7 @@ Notes:
  
 ## Run
 
-    ./run.pl -n 4 run_benchmark_*.sh --outfile benchmark.tsv
+    ./run.pl -n 3 run_benchmark_*.sh --outfile benchmark.tsv
 
     # PLOT
     ./plot.sh

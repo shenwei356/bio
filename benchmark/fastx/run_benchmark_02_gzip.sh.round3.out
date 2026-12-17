@@ -8,8 +8,8 @@ read file once with cat
 == seqkit
 data: dataset_A.fa.gz
 
-elapsed time: 14.449
-peak rss: 55004
+elapsed time: 10.782
+peak rss: 36904
 
 3eac76c3c6a1e6591f04ff7bd44bbb32  -
 
@@ -17,8 +17,8 @@ peak rss: 55004
 == seqkit_t1
 data: dataset_A.fa.gz
 
-elapsed time: 42.497
-peak rss: 41936
+elapsed time: 28.066
+peak rss: 32284
 
 3eac76c3c6a1e6591f04ff7bd44bbb32  -
 
@@ -26,8 +26,8 @@ peak rss: 41936
 == seqtk+gzip
 data: dataset_A.fa.gz
 
-elapsed time: 461.587
-peak rss: 7748
+elapsed time: 379.563
+peak rss: 9968
 
 3eac76c3c6a1e6591f04ff7bd44bbb32  -
 
@@ -35,8 +35,8 @@ peak rss: 7748
 == seqtk+pigz
 data: dataset_A.fa.gz
 
-elapsed time: 120.277
-peak rss: 7696
+elapsed time: 110.896
+peak rss: 9936
 
 3eac76c3c6a1e6591f04ff7bd44bbb32  -
 read file once with cat
@@ -45,8 +45,8 @@ read file once with cat
 == seqkit
 data: dataset_B.fa.gz
 
-elapsed time: 25.806
-peak rss: 1042072
+elapsed time: 17.576
+peak rss: 674692
 
 af9e765363ffe03aaaaa0a23509f7b32  -
 
@@ -54,8 +54,8 @@ af9e765363ffe03aaaaa0a23509f7b32  -
 == seqkit_t1
 data: dataset_B.fa.gz
 
-elapsed time: 46.299
-peak rss: 1041008
+elapsed time: 32.729
+peak rss: 673324
 
 af9e765363ffe03aaaaa0a23509f7b32  -
 
@@ -63,8 +63,8 @@ af9e765363ffe03aaaaa0a23509f7b32  -
 == seqtk+gzip
 data: dataset_B.fa.gz
 
-elapsed time: 463.542
-peak rss: 245164
+elapsed time: 384.233
+peak rss: 245944
 
 af9e765363ffe03aaaaa0a23509f7b32  -
 
@@ -72,8 +72,8 @@ af9e765363ffe03aaaaa0a23509f7b32  -
 == seqtk+pigz
 data: dataset_B.fa.gz
 
-elapsed time: 128.218
-peak rss: 245076
+elapsed time: 118.318
+peak rss: 245924
 
 af9e765363ffe03aaaaa0a23509f7b32  -
 read file once with cat
@@ -82,8 +82,8 @@ read file once with cat
 == seqkit
 data: dataset_C.fq.gz
 
-elapsed time: 9.227
-peak rss: 38484
+elapsed time: 7.019
+peak rss: 35800
 
 f01c87fd0f852d6ec378fab0d58952ad  -
 
@@ -91,8 +91,8 @@ f01c87fd0f852d6ec378fab0d58952ad  -
 == seqkit_t1
 data: dataset_C.fq.gz
 
-elapsed time: 30.496
-peak rss: 29052
+elapsed time: 21.033
+peak rss: 31500
 
 f01c87fd0f852d6ec378fab0d58952ad  -
 
@@ -100,8 +100,8 @@ f01c87fd0f852d6ec378fab0d58952ad  -
 == seqtk+gzip
 data: dataset_C.fq.gz
 
-elapsed time: 190.946
-peak rss: 964
+elapsed time: 158.718
+peak rss: 2708
 
 f01c87fd0f852d6ec378fab0d58952ad  -
 
@@ -109,7 +109,7 @@ f01c87fd0f852d6ec378fab0d58952ad  -
 == seqtk+pigz
 data: dataset_C.fq.gz
 
-elapsed time: 48.109
-peak rss: 1032
+elapsed time: 47.489
+peak rss: 2712
 
 f01c87fd0f852d6ec378fab0d58952ad  -
